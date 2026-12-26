@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+.env
+.env.*
+.vercel/
+*.db
+*.db-shm
+*.db-wal
+tests/
+email_settings.bat
+send_test_email.py
+setup_email.py
+start.bat
+.git/
