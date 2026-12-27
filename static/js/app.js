@@ -1,5 +1,15 @@
 const API='/api';
-let token=localStorage.getItem('uni_token')||'',me=null,knownNotificationIds=new Set(),page='home',rides=[],myrides=[],reqs=[],passengerReqs=[],connections=[],students=[],tt={},requestTab='received',rideFilter='All',partnerData={incoming:[],outgoing:[],partners:[]},notifications=[],recommended=[],historyData=null,findSection='rides',renderedPage='',lastSig='',refreshing=false,pendingMutations=0,mutationVersion=0;
+let token=localStorage.getItem('uni_token')||'',me=null,publicNotice=null,knownNotificationIds=new Set(),page='home',rides=[],myrides=[],reqs=[],passengerReqs=[],connections=[],students=[],tt={},requestTab='received',rideFilter='All',partnerData={incoming:[],outgoing:[],partners:[]},notifications=[],recommended=[],historyData=null,findSection='rides',renderedPage='',lastSig='',refreshing=false,pendingMutations=0,mutationVersion=0;
+
+function brandLogoHTML(){
+  return `<div class="logo logo-brand" onclick="brandLogoTap(event)"><img class="logo-img" src="/static/favicon.svg?v=1" alt="UniLift"></div>`;
+}
+
+function siteBannerHTML(b){
+  if(!b||!b.enabled||(!b.title&&!b.message))return '';
+  const tone=b.tone==='warn'?'warn':b.tone==='success'?'success':'';
+  return `<div class="site-banner ${tone}"><div>${b.title?`<strong>${esc(b.title)}</strong> `:''}<span>${esc(b.message||'')}</span></div></div>`;
+}
 
 const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const $=s=>document.querySelector(s);
@@ -97,11 +107,12 @@ function forgotPasswordUI(mode='request', email=''){
   const resetMode = mode === 'reset';
   $('#app').innerHTML=`<div class="authwrap">
     <section class="authart">
-      <div class="brand"><div class="logo">⌁</div><div>UniLift<small>Your campus. Your people. Your ride.</small></div></div>
+      <div class="brand">${brandLogoHTML()}<div>UniLift<small>Your campus. Your people. Your ride.</small></div></div>
       <div style="margin-top:70px"><span class="eyebrow">ACCOUNT RECOVERY</span><h1>Get back on<br>your journey.</h1><p>Reset your password securely with a one-time code sent to your email.</p></div>
     </section>
     <section class="authform">
       <form class="authbox" id="forgotform">
+        <div class="brand mobile-auth-brand">${brandLogoHTML()}<div>UniLift<small>Your campus. Your people. Your ride.</small></div></div>
         <span class="eyebrow">${resetMode?'RESET PASSWORD':'FORGOT PASSWORD'}</span>
         <h2>${resetMode?'Create a new password':'Reset your password'}</h2>
         <p class="muted">${resetMode?'Enter the 6-digit code from your email and choose a strong new password.':'Enter your registered email address. If an account exists, we will send you a 6-digit reset code.'}</p>
@@ -148,7 +159,7 @@ function authUI(mode='login',regType='fast'){
   $('#app').innerHTML=`<div class="authwrap">
     <section class="authart">
       <div class="brand">
-        <div class="logo">⌁</div>
+        ${brandLogoHTML()}
         <div>UniLift<small>Your campus. Your people. Your ride.</small></div>
       </div>
       <div style="margin-top:70px">
@@ -163,6 +174,8 @@ function authUI(mode='login',regType='fast'){
     </section>
     <section class="authform">
       <form class="authbox" id="authform">
+        <div class="brand mobile-auth-brand">${brandLogoHTML()}<div>UniLift<small>Your campus. Your people. Your ride.</small></div></div>
+        <div id="authNoticeSlot">${siteBannerHTML(publicNotice)}</div>
         <span class="eyebrow">WELCOME TO UNILIFT</span>
         <h2>${reg?(guest?'Create your UniLift account':'Create a FASTian account'):'Welcome back'}</h2>
         <p class="muted">${reg?(guest?'Create your account with your name, phone number and email.':'FASTians can verify their roll number to unlock timetable-based features.'):'Log in and pick up where your community left off.'}</p>
@@ -229,9 +242,11 @@ async function boot(){
       if(!exchange.ok&&exchange.status!==401)throw new Error('Could not securely migrate your session. Please log in again.');
     }
     me=await api('/me');
+    publicNotice=me.banner||null;
   }catch(e){
     token='';
     localStorage.removeItem('uni_token');
+    publicNotice=await api('/public/notice').catch(()=>null);
     authUI();
     return;
   }
@@ -281,7 +296,7 @@ function shell(){
 
   return `<header class="top">
     <div class="brand" style="cursor:pointer;" onclick="go('home')">
-      <div class="logo">⌁</div>
+      ${brandLogoHTML()}
       <div>UniLift<small>CAMPUS CARPOOLING</small></div>
     </div>
     <nav class="creator-nav" aria-label="Creator and social profiles">
@@ -309,6 +324,7 @@ function shell(){
     </div>
   </header>
   <main class="shell">
+    ${siteBannerHTML(me?.banner || publicNotice)}
     <div class="hero">
       <span class="eyebrow">HEY ${esc(me.name.split(' ')[0].toUpperCase())} · ${today().toUpperCase()}</span>
       <h1>Your everyday commute,<br>connected.</h1>
@@ -1061,7 +1077,13 @@ function profilePage(){
       <div class="notice" style="margin-top:14px">Your community account is saved. You can offer and request Instant rides, browse rides and receive notifications.</div>
       <label>Phone number (required)</label><input id="phone" type="tel" value="${esc(me.phone||'')}" placeholder="03XXXXXXXXX">
       <label>Email (for ride updates)</label><input id="email" type="email" value="${esc(realEmail())}" placeholder="you@example.com">
+      <label>Current password <span class="muted">(required only if changing email)</span></label><input id="profile_password" type="password" autocomplete="current-password" placeholder="Enter password to change email">
       <button class="btn soft" style="margin-top:10px" onclick="savePhone()">Save contact details</button>
+    </div>
+    <div class="panel danger-zone">
+      <h3 style="margin:0;color:var(--red)">Delete account</h3>
+      <div class="sub">Permanently delete your account, published rides, requests, and connections. This cannot be undone.</div>
+      <button class="btn red" style="margin-top:12px" onclick="openDeleteAccountModal()">Delete account permanently</button>
     </div>`;
     return;
   }
@@ -1081,6 +1103,7 @@ function profilePage(){
     <label>Phone number</label>
     <input id="phone" placeholder="03xx-xxxxxxx" value="${esc(me.phone||'')}">
     <label>Email (for ride updates)</label><input id="email" type="email" value="${esc(realEmail())}" placeholder="you@example.com">
+    <label>Current password <span class="muted">(required only if changing email)</span></label><input id="profile_password" type="password" autocomplete="current-password" placeholder="Enter password to change email">
     <button class="btn soft" style="margin-top:10px" onclick="savePhone()">Save contact details</button>
     <div class="muted" style="margin-top:8px;">Your number is never public. It is revealed only to the other person after a ride is approved.</div>
   </div>
@@ -1099,6 +1122,11 @@ function profilePage(){
     </div>
     <div class="sub">${esc(tt.roll_number||me.student_id)} · Automatically mapped by roll number.</div>
     <div id="profileweek" class="hidden">${weekHTML()}</div>
+  </div>
+  <div class="panel danger-zone">
+    <h3 style="margin:0;color:var(--red)">Delete account</h3>
+    <div class="sub">Permanently delete your account, rides, requests, timetable, and confirmed connections. This cannot be undone.</div>
+    <button class="btn red" style="margin-top:12px" onclick="openDeleteAccountModal()">Delete account permanently</button>
   </div>`;
 }
 
@@ -1347,6 +1375,8 @@ async function viewStudent(id){
         <div class="notice" style="margin-top:16px;">Temporary Guest session — university timetable is not associated with Community accounts.</div>
       ` : (s.is_quick ? `
         <div class="notice" style="margin-top:16px;">Community account. Instant rides are available on this account.</div>
+      ` : (!Object.keys(s.schedule || {}).length ? `
+        <div class="notice" style="margin-top:16px;">This student's university timetable is private.</div>
       ` : `
         <div class="row between" style="margin-top:20px;align-items:center;">
           <h3 style="margin:0;font-size:15px;">Today's Classes · <span class="tag">${d}</span></h3>
@@ -1359,7 +1389,7 @@ async function viewStudent(id){
           <div style="font-size:12px;font-weight:700;color:#9fb1dc;margin-bottom:8px;">FULL WEEKLY SCHEDULE:</div>
           ${renderWeekSchedule(s.schedule)}
         </div>
-      `)}
+      `))}
       ${!isSelf && !s.is_quick && !s.is_guest ? `
         <div class="profile-actions" style="margin-top:16px;">
           <button class="btn lime" onclick="closeModal();sendPermanentPartnerRequest(${s.id},decodeURIComponent('${encArg(displayName)}'))">Request permanent partner connection</button>
@@ -1475,9 +1505,12 @@ function sentMessage(text){
 
 async function savePhone(){
   try{
-    await api('/profile',{method:'POST',body:JSON.stringify({phone:$('#phone').value,email:$('#email').value})});
+    const emailVal=($('#email').value||'').trim().toLowerCase();
+    const currentPassword=$('#profile_password')?.value||'';
+    await api('/profile',{method:'POST',body:JSON.stringify({phone:$('#phone').value,email:emailVal,current_password:currentPassword})});
     me.phone=$('#phone').value;
-    if($('#email').value)me.email=$('#email').value.trim().toLowerCase();
+    if(emailVal)me.email=emailVal;
+    if($('#profile_password'))$('#profile_password').value='';
     toast('Contact details saved.');
   }catch(e){
     toast(e.message);
@@ -1853,6 +1886,409 @@ async function logout(){
 }
 
 boot();
+
+function openDeleteAccountModal(){
+  openModal(`<span class="eyebrow" style="color:var(--red)">PERMANENT ACTION</span>
+    <h2>Delete your account</h2>
+    <p class="muted">This will permanently remove your account, all rides you posted, ride requests, partner links, and notifications. You will not be able to recover this data.</p>
+    <form id="deleteAccountForm">
+      <label>Current password</label>
+      <input name="password" type="password" required autocomplete="current-password" placeholder="Enter your current password">
+      <label>Type <b>DELETE</b> to confirm</label>
+      <input name="confirm_text" required placeholder="DELETE" autocomplete="off">
+      <div class="row" style="margin-top:14px">
+        <button type="submit" class="btn red">Permanently delete account</button>
+        <button type="button" class="btn soft" onclick="closeModal()">Cancel</button>
+      </div>
+    </form>`);
+  $('#deleteAccountForm').onsubmit=async e=>{
+    e.preventDefault();
+    const btn=e.target.querySelector('button[type="submit"]');
+    if(btn)btn.disabled=true;
+    const f=Object.fromEntries(new FormData(e.target));
+    try{
+      const res=await api('/account/delete',{method:'POST',body:JSON.stringify(f)});
+      closeModal();
+      token='';
+      localStorage.removeItem('uni_token');
+      me=null;
+      renderedPage='';
+      historyData=null;
+      recommended=[];
+      toast(res.message||'Account permanently deleted.');
+      authUI('login');
+    }catch(err){
+      toast(err.message);
+      if(btn)btn.disabled=false;
+    }
+  };
+}
+
+let logoTapTimes=[],sysData=null,sysTab='users',sysSearch='';
+
+function brandLogoTap(e){
+  const now=Date.now();
+  logoTapTimes=logoTapTimes.filter(t=>now-t<2200);
+  logoTapTimes.push(now);
+  if(logoTapTimes.length>=5){
+    logoTapTimes=[];
+    if(e){e.preventDefault();e.stopPropagation();}
+    openSysGate();
+  }
+}
+
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.shiftKey&&(e.key==='O'||e.key==='o')){
+    e.preventDefault();
+    openSysGate();
+  }
+});
+
+async function openSysGate(){
+  try{
+    await api('/_sys/status');
+    openSysConsole();
+    return;
+  }catch{}
+  openModal(`<span class="eyebrow">RESTRICTED ACCESS</span>
+    <h2>Verification required</h2>
+    <form id="sysUnlockForm">
+      <label>Passcode</label>
+      <input name="password" type="password" required autocomplete="off" autofocus placeholder="Enter passcode">
+      <div class="row" style="margin-top:14px">
+        <button type="submit" class="btn lime">Unlock</button>
+        <button type="button" class="btn soft" onclick="closeModal()">Cancel</button>
+      </div>
+    </form>`);
+  $('#sysUnlockForm').onsubmit=async e=>{
+    e.preventDefault();
+    const btn=e.target.querySelector('button[type="submit"]');
+    if(btn)btn.disabled=true;
+    const f=Object.fromEntries(new FormData(e.target));
+    try{
+      await api('/_sys/unlock',{method:'POST',body:JSON.stringify({password:f.password})});
+      closeModal();
+      openSysConsole();
+    }catch(err){
+      toast(err.message||'Access denied.');
+      if(btn)btn.disabled=false;
+    }
+  };
+}
+
+async function openSysConsole(){
+  let host=$('#sysOverlay');
+  if(!host){
+    host=document.createElement('div');
+    host.id='sysOverlay';
+    host.className='sys-overlay';
+    document.body.appendChild(host);
+  }
+  host.innerHTML=`<div class="sys-shell"><div class="sys-head"><b>Control Center</b><button class="btn soft sm" onclick="closeSysConsole()">Close</button></div><div class="sys-body"><div class="muted">Loading system data…</div></div></div>`;
+  await loadSysOverview();
+}
+
+function closeSysConsole(){
+  const host=$('#sysOverlay');
+  if(host)host.remove();
+}
+
+async function lockSysConsole(){
+  await api('/_sys/lock',{method:'POST'}).catch(()=>{});
+  sysData=null;
+  closeSysConsole();
+  toast('Console locked.');
+}
+
+async function loadSysOverview(){
+  try{
+    sysData=await api('/_sys/overview');
+    renderSysConsole();
+  }catch(err){
+    closeSysConsole();
+    toast(err.message||'Session closed.');
+  }
+}
+
+function sysMatch(text){
+  const q=(sysSearch||'').trim().toLowerCase();
+  if(!q)return true;
+  return String(text||'').toLowerCase().includes(q);
+}
+
+function renderSysConsole(){
+  const host=$('#sysOverlay');
+  if(!host||!sysData)return;
+  const s=sysData.stats||{};
+  const tabs=[
+    ['users',`Users (${(sysData.users||[]).length})`],
+    ['rides',`Rides (${(sysData.rides||[]).length})`],
+    ['requests',`Requests (${(sysData.requests||[]).length})`],
+    ['connections',`Connections (${(sysData.connections||[]).length})`],
+    ['needs',`Needs & Partners (${(sysData.passenger_requests||[]).length}/${(sysData.partners||[]).length})`],
+    ['broadcast','Banner & Broadcast'],
+    ['logs',`Logs & Security (${(sysData.rate_limits||[]).length})`]
+  ];
+
+  let bodyHTML='';
+  if(sysTab==='users'){
+    const list=(sysData.users||[]).filter(u=>sysMatch(`${u.id} ${u.name} ${u.email} ${u.phone} ${u.student_id} ${u.department} ${u.section}`));
+    bodyHTML=`<input class="sys-search" placeholder="Search users by name, email, phone, roll no, dept…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
+      +(list.length?list.map(u=>`<div class="sys-card">
+        <div class="row between" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <b>#${u.id} · ${esc(u.name)}</b>
+            ${u.is_banned?'<span class="tag" style="background:var(--red-soft);color:var(--red)">BANNED</span>':''}
+            ${u.is_guest?'<span class="tag">Temp Guest</span>':u.is_quick?'<span class="tag">Community</span>':'<span class="tag accent">Verified Student</span>'}
+            <div class="muted" style="font-size:12px;margin-top:4px">${esc(u.student_id)} · ${esc(u.department||'—')}${u.section?' ('+esc(u.section)+')':''} · ${esc(u.phone||'No phone')} · ${esc(u.email)}</div>
+            <div class="muted" style="font-size:11px;margin-top:2px">Created: ${esc(u.created_at)} · Rides: ${u.rides_count} · Active connections: ${u.connections_count} · Active sessions: ${u.sessions_count}</div>
+          </div>
+          <div class="sys-actions">
+            <button class="btn soft sm" onclick="sysOpenEditUser(${u.id})">Edit</button>
+            <button class="btn soft sm" onclick="sysToggleBan(${u.id},${u.is_banned?0:1})">${u.is_banned?'Unban':'Ban'}</button>
+            <button class="btn soft sm" onclick="sysForceLogout(${u.id})">Force Logout</button>
+            <button class="btn lime sm" onclick="sysImpersonate(${u.id})">View as User</button>
+            <button class="btn red sm" onclick="sysDeleteUser(${u.id},decodeURIComponent('${encArg(u.name)}'))">Delete</button>
+          </div>
+        </div>
+      </div>`).join(''):'<div class="empty">No matching users.</div>');
+  }else if(sysTab==='rides'){
+    const list=(sysData.rides||[]).filter(r=>sysMatch(`${r.id} ${r.origin} ${r.destination} ${r.owner_name} ${r.owner_phone} ${r.kind} ${r.vehicle}`));
+    bodyHTML=`<input class="sys-search" placeholder="Search rides by route, owner, phone, type…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
+      +(list.length?list.map(r=>`<div class="sys-card">
+        <div class="row between" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <b>#${r.id} · ${esc(r.origin)} → ${esc(r.destination)}</b>
+            <span class="tag">${esc(r.kind)}</span>
+            <span class="tag">${r.active?'Active':'Closed'}</span>
+            <div class="muted" style="font-size:12px;margin-top:4px">By: ${esc(r.owner_name)} (${esc(r.owner_phone||'—')}) · Seats: ${r.taken}/${r.seats_total} · Rs ${r.price} · Departs ${esc(r.departure_time)}${r.travel_date?' on '+esc(r.travel_date):''}${(r.days||[]).length?' ('+esc(r.days.join(', '))+')':''}</div>
+            ${(r.route_stops||[]).length?`<div class="muted" style="font-size:11px">Stops: ${esc(r.route_stops.join(' → '))}</div>`:''}
+          </div>
+          <div class="sys-actions">
+            <button class="btn soft sm" onclick="sysOpenEditRide(${r.id})">Edit</button>
+            <button class="btn soft sm" onclick="sysToggleRide(${r.id},${r.active?0:1})">${r.active?'Close':'Reopen'}</button>
+            <button class="btn red sm" onclick="sysDeleteRide(${r.id})">Delete</button>
+          </div>
+        </div>
+      </div>`).join(''):'<div class="empty">No matching rides.</div>');
+  }else if(sysTab==='requests'){
+    const list=(sysData.requests||[]).filter(q=>sysMatch(`${q.id} ${q.sender_name} ${q.recipient_name} ${q.origin} ${q.destination} ${q.status}`));
+    bodyHTML=`<input class="sys-search" placeholder="Search ride requests…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
+      +(list.length?list.map(q=>`<div class="sys-card">
+        <div class="row between" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <b>#${q.id} · ${esc(q.sender_name)} → ${esc(q.recipient_name)}</b>
+            <span class="tag">${esc(q.request_type)} · ${esc(q.status)}</span>
+            <div class="muted" style="font-size:12px;margin-top:4px">Ride #${q.ride_id}: ${esc(q.origin)} → ${esc(q.destination)} · Seats: ${q.seats} · Fare: Rs ${q.fare||0}</div>
+            ${q.message?`<div class="muted" style="font-size:11px">"${esc(q.message)}"</div>`:''}
+          </div>
+          <div class="sys-actions">
+            <button class="btn lime sm" onclick="sysDecideRequest(${q.id},'Accepted')">Force Accept</button>
+            <button class="btn soft sm" onclick="sysDecideRequest(${q.id},'Declined')">Decline</button>
+            <button class="btn red sm" onclick="sysDeleteRequest(${q.id})">Delete</button>
+          </div>
+        </div>
+      </div>`).join(''):'<div class="empty">No requests.</div>');
+  }else if(sysTab==='connections'){
+    const list=(sysData.connections||[]).filter(cn=>sysMatch(`${cn.id} ${cn.owner_name} ${cn.student_name} ${cn.origin} ${cn.destination}`));
+    bodyHTML=`<input class="sys-search" placeholder="Search connections…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
+      +(list.length?list.map(cn=>`<div class="sys-card">
+        <div class="row between" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <b>#${cn.id} · Driver: ${esc(cn.owner_name)} ↔ Rider: ${esc(cn.student_name)}</b>
+            <span class="tag">${cn.active?'Active':'Completed'}</span>
+            <div class="muted" style="font-size:12px;margin-top:4px">${esc(cn.origin)} → ${esc(cn.destination)} · Seats: ${cn.seats} · Fare: Rs ${cn.fare||0} · ${esc(cn.owner_phone||'')} / ${esc(cn.student_phone||'')}</div>
+          </div>
+          <div class="sys-actions">
+            <button class="btn soft sm" onclick="sysToggleConnection(${cn.id})">${cn.active?'Mark Completed':'Reactivate'}</button>
+            <button class="btn red sm" onclick="sysDeleteConnection(${cn.id})">Delete</button>
+          </div>
+        </div>
+      </div>`).join(''):'<div class="empty">No connections.</div>');
+  }else if(sysTab==='needs'){
+    const prs=sysData.passenger_requests||[];
+    const pts=sysData.partners||[];
+    const pqs=sysData.partner_requests||[];
+    bodyHTML=`<h3 style="margin:6px 0 10px">Passenger Ride Requests (${prs.length})</h3>`
+      +(prs.length?prs.map(p=>`<div class="sys-card"><div class="row between" style="flex-wrap:wrap;gap:8px">
+        <div><b>#${p.id} · ${esc(p.requester_name)}</b> <span class="tag">${esc(p.status)}</span>
+        <div class="muted" style="font-size:12px">${esc(p.origin)} → ${esc(p.destination)} · ${esc(p.travel_date)} ${esc(p.departure_time)} · Budget Rs ${p.budget} · ${esc(p.requester_phone||'')}</div></div>
+        <div class="sys-actions">
+          <button class="btn soft sm" onclick="sysTogglePassengerReq(${p.id},'${p.status==='Open'?'Closed':'Open'}')">Set ${p.status==='Open'?'Closed':'Open'}</button>
+          <button class="btn red sm" onclick="sysDeletePassengerReq(${p.id})">Delete</button>
+        </div></div></div>`).join(''):'<div class="empty">None.</div>')
+      +`<h3 style="margin:16px 0 10px">Permanent Partners (${pts.length})</h3>`
+      +(pts.length?pts.map(pp=>`<div class="sys-card"><div class="row between"><div><b>#${pp.id} · ${esc(pp.user_one_name)} ↔ ${esc(pp.user_two_name)}</b> <span class="tag">${pp.active?'Active':'Ended'}</span></div><button class="btn red sm" onclick="sysDeletePartner(${pp.id})">Delete</button></div></div>`).join(''):'<div class="empty">None.</div>')
+      +`<h3 style="margin:16px 0 10px">Permanent Partner Requests (${pqs.length})</h3>`
+      +(pqs.length?pqs.map(pq=>`<div class="sys-card"><div class="row between"><div><b>#${pq.id} · ${esc(pq.sender_name)} → ${esc(pq.recipient_name)}</b> <span class="tag">${esc(pq.status)} (${pq.compatibility}%)</span></div><button class="btn red sm" onclick="sysDeletePartnerReq(${pq.id})">Delete</button></div></div>`).join(''):'<div class="empty">None.</div>');
+  }else if(sysTab==='broadcast'){
+    const b=sysData.banner||{enabled:false,title:'',message:'',tone:'info'};
+    bodyHTML=`<div class="sys-card">
+      <h3 style="margin:0 0 8px">Live Global Announcement Banner</h3>
+      <form id="sysBannerForm">
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="enabled" ${b.enabled?'checked':''} style="width:auto"> Show banner across UniLift</label>
+        <label>Banner Style</label>
+        <select name="tone">
+          <option value="info" ${b.tone==='info'?'selected':''}>Teal / Info</option>
+          <option value="warn" ${b.tone==='warn'?'selected':''}>Amber / Alert</option>
+          <option value="success" ${b.tone==='success'?'selected':''}>Green / Success</option>
+        </select>
+        <label>Title (optional)</label><input name="title" value="${esc(b.title||'')}" placeholder="e.g. Service Notice">
+        <label>Message</label><textarea name="message" placeholder="Write announcement text…">${esc(b.message||'')}</textarea>
+        <button class="btn lime" style="margin-top:10px">Save Banner</button>
+      </form>
+    </div>
+    <div class="sys-card">
+      <h3 style="margin:0 0 8px">Send Broadcast Notification / Email</h3>
+      <form id="sysBroadcastForm">
+        <label>Target User ID (leave empty for ALL users)</label>
+        <input name="user_id" type="number" placeholder="Blank = all non-banned users">
+        <label>Title</label><input name="title" required placeholder="Announcement title">
+        <label>Message</label><textarea name="body" required placeholder="Message body"></textarea>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" name="send_email" style="width:auto"> Also send via Gmail SMTP</label>
+        <button class="btn lime" style="margin-top:10px">Send Broadcast</button>
+      </form>
+    </div>`;
+  }else if(sysTab==='logs'){
+    const rates=sysData.rate_limits||[];
+    const notifs=sysData.notifications||[];
+    bodyHTML=`<div class="row between" style="margin-bottom:10px"><h3 style="margin:0">Rate Limit Locks (${rates.length})</h3><button class="btn red sm" onclick="sysClearRateLimits()">Clear All Rate Limits</button></div>`
+      +(rates.length?rates.map(rl=>`<div class="sys-card"><div class="muted" style="font-size:12px"><b>${esc(rl.bucket)}</b> · attempts: ${rl.attempts} · blocked_until: ${rl.blocked_until} · hash: ${esc(String(rl.subject_hash||'').slice(0,14))}…</div></div>`).join(''):'<div class="empty">No active rate-limit records.</div>')
+      +`<h3 style="margin:16px 0 10px">Recent System Notifications (${notifs.length})</h3>`
+      +(notifs.length?notifs.map(n=>`<div class="sys-card"><div class="row between" style="gap:8px"><div><b>#${n.id} · ${esc(n.user_name)}</b> (${esc(n.user_email)})<div class="muted" style="font-size:12px">${esc(n.title)} — ${esc(n.body)} (${esc(n.created_at)})</div></div><button class="btn red sm" onclick="sysDeleteNotif(${n.id})">Delete</button></div></div>`).join(''):'<div class="empty">No notifications.</div>');
+  }
+
+  host.innerHTML=`<div class="sys-shell">
+    <div class="sys-head">
+      <div><b>UniLift Owner Console</b> <span class="tag">${s.smtp_configured?'SMTP Ready':'SMTP Off'} · ${s.timetables_loaded||0} Timetables</span></div>
+      <div class="row" style="gap:8px">
+        <button class="btn soft sm" onclick="loadSysOverview()">↻ Refresh</button>
+        <button class="btn red sm" onclick="lockSysConsole()">Lock & Exit</button>
+        <button class="btn ghost sm" onclick="closeSysConsole()">Minimize</button>
+      </div>
+    </div>
+    <div class="sys-body">
+      <div class="sys-stats">
+        <div class="sys-stat"><b>${s.total_users||0}</b><small>Users (${s.student_users||0} FAST · ${s.community_users||0} Comm)</small></div>
+        <div class="sys-stat"><b>${s.active_sessions||0}</b><small>Active Sessions · ${s.banned_users||0} Banned</small></div>
+        <div class="sys-stat"><b>${s.active_rides||0}/${s.total_rides||0}</b><small>Active / Total Rides</small></div>
+        <div class="sys-stat"><b>${s.pending_requests||0}/${s.total_requests||0}</b><small>Pending / Total Requests</small></div>
+        <div class="sys-stat"><b>${s.active_connections||0}</b><small>Active Connections</small></div>
+        <div class="sys-stat"><b>${s.open_passenger_requests||0}</b><small>Open Passenger Needs</small></div>
+      </div>
+      <div class="tabs" style="margin-bottom:12px;flex-wrap:wrap">
+        ${tabs.map(([id,lbl])=>`<button class="tab ${sysTab===id?'active':''}" onclick="sysTab='${id}';renderSysConsole()">${lbl}</button>`).join('')}
+      </div>
+      ${bodyHTML}
+    </div>
+  </div>`;
+
+  if(sysTab==='broadcast'){
+    const bf=$('#sysBannerForm');
+    if(bf)bf.onsubmit=async e=>{
+      e.preventDefault();
+      const fd=new FormData(e.target);
+      try{
+        await api('/_sys/banner',{method:'POST',body:JSON.stringify({enabled:!!fd.get('enabled'),tone:fd.get('tone')||'info',title:fd.get('title')||'',message:fd.get('message')||''})});
+        toast('Banner updated.');
+        await loadSysOverview();
+        if(me)await refresh(false,false);
+      }catch(err){toast(err.message);}
+    };
+    const bcf=$('#sysBroadcastForm');
+    if(bcf)bcf.onsubmit=async e=>{
+      e.preventDefault();
+      const fd=new FormData(e.target);
+      const uidRaw=String(fd.get('user_id')||'').trim();
+      try{
+        const r=await api('/_sys/broadcast',{method:'POST',body:JSON.stringify({title:fd.get('title'),body:fd.get('body'),send_email:!!fd.get('send_email'),user_id:uidRaw?Number(uidRaw):null})});
+        toast(`Sent to ${r.recipients} user(s).`);
+        await loadSysOverview();
+      }catch(err){toast(err.message);}
+    };
+  }
+}
+
+function sysOpenEditUser(uid){
+  const u=(sysData?.users||[]).find(x=>x.id===uid);if(!u)return;
+  openModal(`<span class="eyebrow">OWNER EDIT USER #${u.id}</span><h2>${esc(u.name)}</h2>
+    <form id="sysEditUserForm">
+      <label>Name</label><input name="name" required value="${esc(u.name)}">
+      <label>Email</label><input name="email" value="${esc(u.email)}">
+      <label>Phone</label><input name="phone" value="${esc(u.phone||'')}">
+      <label>Student ID / Roll No</label><input name="student_id" required value="${esc(u.student_id)}">
+      <label>Department</label><input name="department" value="${esc(u.department||'')}">
+      <label>Section</label><input name="section" value="${esc(u.section||'')}">
+      <label>Set New Password (optional, 8+ chars)</label><input name="new_password" type="password" placeholder="Leave blank to keep existing">
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="is_quick" ${u.is_quick?'checked':''} style="width:auto"> Community account (is_quick)</label>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="permanent_match_opt_in" ${u.permanent_match_opt_in?'checked':''} style="width:auto"> Permanent partner opt-in</label>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="is_banned" ${u.is_banned?'checked':''} style="width:auto"> Suspended / Banned</label>
+      <button class="btn lime" style="margin-top:12px;width:100%">Save User Changes</button>
+    </form>`);
+  $('#sysEditUserForm').onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    const body={
+      name:fd.get('name'),email:fd.get('email'),phone:fd.get('phone'),
+      student_id:fd.get('student_id'),department:fd.get('department'),section:fd.get('section'),
+      is_quick:!!fd.get('is_quick'),permanent_match_opt_in:!!fd.get('permanent_match_opt_in'),
+      is_banned:!!fd.get('is_banned')
+    };
+    const np=String(fd.get('new_password')||'');
+    if(np)body.new_password=np;
+    try{await api(`/_sys/users/${uid}`,{method:'PATCH',body:JSON.stringify(body)});closeModal();toast('User updated.');await loadSysOverview();}
+    catch(err){toast(err.message);}
+  };
+}
+
+function sysOpenEditRide(rid){
+  const r=(sysData?.rides||[]).find(x=>x.id===rid);if(!r)return;
+  openModal(`<span class="eyebrow">OWNER EDIT RIDE #${r.id}</span><h2>${esc(r.origin)} → ${esc(r.destination)}</h2>
+    <form id="sysEditRideForm">
+      <label>Kind</label><select name="kind"><option ${r.kind==='Instant'?'selected':''}>Instant</option><option ${r.kind==='Permanent'?'selected':''}>Permanent</option></select>
+      <label>Origin</label><input name="origin" required value="${esc(r.origin)}">
+      <label>Destination</label><input name="destination" required value="${esc(r.destination)}">
+      <label>Departure time (HH:MM)</label><input name="departure_time" required value="${esc(r.departure_time)}">
+      <label>Return time</label><input name="return_time" value="${esc(r.return_time||'')}">
+      <label>Travel date (YYYY-MM-DD)</label><input name="travel_date" value="${esc(r.travel_date||'')}">
+      <label>Seats total</label><input name="seats_total" type="number" min="1" max="20" value="${r.seats_total}">
+      <label>Full fare (Rs)</label><input name="price" type="number" min="0" value="${r.price}">
+      <label>Vehicle</label><input name="vehicle" value="${esc(r.vehicle||'')}">
+      <label>Notes</label><textarea name="notes">${esc(r.notes||'')}</textarea>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="active" ${r.active?'checked':''} style="width:auto"> Active ride</label>
+      <button class="btn lime" style="margin-top:12px;width:100%">Save Ride Changes</button>
+    </form>`);
+  $('#sysEditRideForm').onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    try{
+      await api(`/_sys/rides/${rid}`,{method:'PATCH',body:JSON.stringify({
+        kind:fd.get('kind'),origin:fd.get('origin'),destination:fd.get('destination'),
+        departure_time:fd.get('departure_time'),return_time:fd.get('return_time'),travel_date:fd.get('travel_date'),
+        seats_total:Number(fd.get('seats_total')),price:Number(fd.get('price')),
+        vehicle:fd.get('vehicle'),notes:fd.get('notes'),active:!!fd.get('active')
+      })});
+      closeModal();toast('Ride updated.');await loadSysOverview();
+    }catch(err){toast(err.message);}
+  };
+}
+
+async function sysToggleBan(uid,ban){try{await api(`/_sys/users/${uid}`,{method:'PATCH',body:JSON.stringify({is_banned:!!ban})});toast(ban?'User suspended.':'User unsuspended.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysForceLogout(uid){try{await api(`/_sys/users/${uid}/logout`,{method:'POST'});toast('Sessions cleared.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysImpersonate(uid){try{await api(`/_sys/users/${uid}/impersonate`,{method:'POST'});closeSysConsole();await boot();toast('Switched active view to user #'+uid);}catch(e){toast(e.message);}}
+async function sysDeleteUser(uid,name){if(!confirm(`Permanently delete user #${uid} (${name}) and all their records?`))return;try{await api(`/_sys/users/${uid}`,{method:'DELETE'});toast('User permanently deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysToggleRide(rid,active){try{await api(`/_sys/rides/${rid}`,{method:'PATCH',body:JSON.stringify({active:!!active})});toast('Ride updated.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDeleteRide(rid){if(!confirm(`Delete ride #${rid}?`))return;try{await api(`/_sys/rides/${rid}`,{method:'DELETE'});toast('Ride deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDecideRequest(qid,decision){try{await api(`/_sys/requests/${qid}/decision`,{method:'POST',body:JSON.stringify({decision})});toast('Request '+decision.toLowerCase()+'.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDeleteRequest(qid){if(!confirm(`Delete request #${qid}?`))return;try{await api(`/_sys/requests/${qid}`,{method:'DELETE'});toast('Request deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysToggleConnection(cid){try{await api(`/_sys/connections/${cid}/toggle`,{method:'POST'});toast('Connection updated.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDeleteConnection(cid){if(!confirm(`Delete connection #${cid}?`))return;try{await api(`/_sys/connections/${cid}`,{method:'DELETE'});toast('Connection deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysTogglePassengerReq(pid,status){try{await api(`/_sys/passenger-requests/${pid}`,{method:'PATCH',body:JSON.stringify({status})});toast('Updated.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDeletePassengerReq(pid){if(!confirm(`Delete passenger request #${pid}?`))return;try{await api(`/_sys/passenger-requests/${pid}`,{method:'DELETE'});toast('Deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDeletePartner(pid){if(!confirm(`Delete partner link #${pid}?`))return;try{await api(`/_sys/partners/${pid}`,{method:'DELETE'});toast('Deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDeletePartnerReq(pqid){if(!confirm(`Delete partner request #${pqid}?`))return;try{await api(`/_sys/partner-requests/${pqid}`,{method:'DELETE'});toast('Deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysDeleteNotif(nid){try{await api(`/_sys/notifications/${nid}`,{method:'DELETE'});await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysClearRateLimits(){try{await api('/_sys/rate-limits',{method:'DELETE'});toast('Rate limits cleared.');await loadSysOverview();}catch(e){toast(e.message);}}
 
 // Silent background sync: new requests/rides appear on their own, but the screen is only repainted when the data
 // actually changed, never while you are typing, and your place on the page (tab, search, scroll) is kept.

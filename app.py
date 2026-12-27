@@ -24,8 +24,10 @@ STUDENT_TIMETABLES = os.path.join(BASE, 'data', 'fast_student_timetables.json')
 WEEKDAYS = frozenset(('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'))
 PRODUCTION = os.environ.get('UNILIFT_ENV', 'development').strip().lower() == 'production'
 SESSION_COOKIE = 'unilift_session'
+OWNER_COOKIE = 'unilift_owner'
 CSRF_COOKIE = 'unilift_csrf'
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
+OWNER_SESSION_TTL_SECONDS = 12 * 60 * 60
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 ALLOWED_ORIGINS = [
     origin.strip()
@@ -149,9 +151,10 @@ app.mount('/static', StaticFiles(directory=os.path.join(BASE, 'static')), name='
 
 @app.middleware('http')
 async def security_middleware(request: Request, call_next):
+    has_cookie_auth = bool(request.cookies.get(SESSION_COOKIE) or request.cookies.get(OWNER_COOKIE))
     if (
         request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}
-        and request.cookies.get(SESSION_COOKIE)
+        and has_cookie_auth
         and not request.headers.get('authorization', '').startswith('Bearer ')
         and not request.url.path.startswith('/email/request/')
         and request.url.path != '/api/session/exchange'
@@ -185,6 +188,8 @@ async def security_middleware(request: Request, call_next):
             'Strict-Transport-Security',
             'max-age=31536000; includeSubDomains',
         )
+    if request.url.path.startswith('/api/'):
+        response.headers.setdefault('Cache-Control', 'no-store')
     return response
 
 
@@ -218,21 +223,34 @@ def db():
         c.close()
 
 
-def delete_guest_user(c, gid: int):
+def purge_user_records(c, uid: int, only_guest: bool = False):
     c.execute(
         'DELETE FROM connections WHERE owner_id=? OR student_id=? OR ride_id IN (SELECT id FROM rides WHERE owner_id=?) OR request_id IN (SELECT id FROM requests WHERE sender_id=? OR recipient_id=?)',
-        (gid, gid, gid, gid, gid),
+        (uid, uid, uid, uid, uid),
     )
     c.execute(
         'DELETE FROM requests WHERE sender_id=? OR recipient_id=? OR ride_id IN (SELECT id FROM rides WHERE owner_id=?)',
-        (gid, gid, gid),
+        (uid, uid, uid),
     )
-    c.execute('DELETE FROM rides WHERE owner_id=?', (gid,))
-    c.execute('DELETE FROM passenger_requests WHERE requester_id=?', (gid,))
-    c.execute('DELETE FROM notifications WHERE user_id=?', (gid,))
-    c.execute('DELETE FROM timetable WHERE user_id=?', (gid,))
-    c.execute('DELETE FROM sessions WHERE user_id=?', (gid,))
-    c.execute('DELETE FROM users WHERE id=? AND COALESCE(is_guest,0)=1', (gid,))
+    c.execute(
+        'DELETE FROM permanent_partners WHERE user_one=? OR user_two=? OR request_id IN (SELECT id FROM permanent_partner_requests WHERE sender_id=? OR recipient_id=?)',
+        (uid, uid, uid, uid),
+    )
+    c.execute('DELETE FROM permanent_partner_requests WHERE sender_id=? OR recipient_id=?', (uid, uid))
+    c.execute('DELETE FROM rides WHERE owner_id=?', (uid,))
+    c.execute('DELETE FROM passenger_requests WHERE requester_id=?', (uid,))
+    c.execute('DELETE FROM notifications WHERE user_id=?', (uid,))
+    c.execute('DELETE FROM timetable WHERE user_id=?', (uid,))
+    c.execute('DELETE FROM password_reset_codes WHERE user_id=?', (uid,))
+    c.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+    if only_guest:
+        c.execute('DELETE FROM users WHERE id=? AND COALESCE(is_guest,0)=1', (uid,))
+    else:
+        c.execute('DELETE FROM users WHERE id=?', (uid,))
+
+
+def delete_guest_user(c, gid: int):
+    purge_user_records(c, gid, only_guest=True)
 
 
 def cleanup_all_guests(c):
@@ -280,6 +298,8 @@ def init():
   CREATE TABLE IF NOT EXISTS permanent_partner_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,sender_id INTEGER NOT NULL REFERENCES users(id),recipient_id INTEGER NOT NULL REFERENCES users(id),message TEXT DEFAULT '',shared_days_json TEXT NOT NULL DEFAULT '[]',compatibility INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'Pending',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(sender_id,recipient_id));
   CREATE TABLE IF NOT EXISTS permanent_partners(id INTEGER PRIMARY KEY AUTOINCREMENT,user_one INTEGER NOT NULL REFERENCES users(id),user_two INTEGER NOT NULL REFERENCES users(id),request_id INTEGER NOT NULL REFERENCES permanent_partner_requests(id),shared_days_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,UNIQUE(user_one,user_two));
   CREATE TABLE IF NOT EXISTS password_reset_codes(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),code_hash TEXT NOT NULL,expires_at TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS owner_sessions(token TEXT PRIMARY KEY,created_at TEXT NOT NULL,expires_at TEXT NOT NULL,ip_hash TEXT DEFAULT '');
+  CREATE TABLE IF NOT EXISTS site_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL);
   """)
         cols = {r['name'] for r in c.execute('PRAGMA table_info(rides)')}
         if 'route_stops_json' not in cols:
@@ -312,6 +332,8 @@ def init():
             c.execute('ALTER TABLE users ADD COLUMN is_quick INTEGER NOT NULL DEFAULT 0')
         if 'section' not in ucols:
             c.execute("ALTER TABLE users ADD COLUMN section TEXT DEFAULT ''")
+        if 'is_banned' not in ucols:
+            c.execute('ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0')
         qcols = {r['name'] for r in c.execute('PRAGMA table_info(requests)')}
         if 'sender_id' not in qcols:
             c.execute('DROP TABLE IF EXISTS connections')
@@ -394,6 +416,67 @@ def set_session_cookies(response, token):
 def clear_session_cookies(response):
     response.delete_cookie(SESSION_COOKIE, path='/', secure=PRODUCTION, httponly=True, samesite='lax')
     response.delete_cookie(CSRF_COOKIE, path='/', secure=PRODUCTION, samesite='lax')
+
+
+def owner_password():
+    return os.environ.get('OWNER_PASSWORD', '').strip()
+
+
+def set_owner_cookies(response, request, owner_token):
+    response.set_cookie(
+        OWNER_COOKIE,
+        owner_token,
+        max_age=OWNER_SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=PRODUCTION,
+        samesite='lax',
+        path='/',
+    )
+    if not request.cookies.get(CSRF_COOKIE):
+        response.set_cookie(
+            CSRF_COOKIE,
+            secrets.token_urlsafe(32),
+            max_age=SESSION_TTL_SECONDS,
+            httponly=False,
+            secure=PRODUCTION,
+            samesite='lax',
+            path='/',
+        )
+
+
+def clear_owner_cookie(response):
+    response.delete_cookie(OWNER_COOKIE, path='/', secure=PRODUCTION, httponly=True, samesite='lax')
+
+
+def get_site_banner(c):
+    row = c.execute("SELECT value FROM site_settings WHERE key='banner'").fetchone()
+    if not row:
+        return {'enabled': False, 'title': '', 'message': '', 'tone': 'info'}
+    try:
+        data = json.loads(row['value'] or '{}')
+    except Exception:
+        return {'enabled': False, 'title': '', 'message': '', 'tone': 'info'}
+    return {
+        'enabled': bool(data.get('enabled')),
+        'title': str(data.get('title') or ''),
+        'message': str(data.get('message') or ''),
+        'tone': str(data.get('tone') or 'info') if data.get('tone') in ('info', 'warn', 'success') else 'info',
+    }
+
+
+def require_owner(request: Request):
+    if not owner_password():
+        raise HTTPException(404, 'Not found.')
+    tok = request.cookies.get(OWNER_COOKIE, '')
+    if not tok:
+        raise HTTPException(404, 'Not found.')
+    now = stamp()
+    with db() as c:
+        c.execute('DELETE FROM owner_sessions WHERE expires_at<?', (now,))
+        row = c.execute('SELECT token FROM owner_sessions WHERE token=? AND expires_at>=?', (tok, now)).fetchone()
+    if not row:
+        raise HTTPException(404, 'Not found.')
+    return tok
 
 
 def email_action_secret():
@@ -573,7 +656,10 @@ def client_ip(request):
         real_ip = (request.headers.get('x-real-ip') or '').strip()
         if real_ip:
             return real_ip
-        forwarded = (request.headers.get('x-forwarded-for') or '').split(',')[0].strip()
+        vercel_fwd = (request.headers.get('x-vercel-forwarded-for') or '').split(',')[0].strip()
+        if vercel_fwd:
+            return vercel_fwd
+        forwarded = (request.headers.get('x-forwarded-for') or '').split(',')[-1].strip()
         if forwarded:
             return forwarded
     return request.client.host if request.client else 'unknown'
@@ -648,7 +734,12 @@ def auth(request: Request, authorization: Optional[str] = Header(default=None)):
             c.execute('DELETE FROM sessions WHERE token=? AND created_at<?', (tok, cutoff))
     if not r:
         raise HTTPException(401, 'Session expired. Please log in again.')
-    return dict(r)
+    user_dict = dict(r)
+    if user_dict.get('is_banned'):
+        with db() as c:
+            c.execute('DELETE FROM sessions WHERE user_id=?', (user_dict['id'],))
+        raise HTTPException(403, 'Your account has been suspended.')
+    return user_dict
 
 
 def safe_user(r):
@@ -733,18 +824,66 @@ def notify(c, uid, title, body, email=False, details=(), phone='', email_body=No
             c.outbox.append((u['email'], title, email_body or body, details, phone, email_actions))
 
 
+def _has_active_relationship(c, user_a: int, user_b: int) -> bool:
+    if user_a == user_b:
+        return True
+    return bool(c.execute(
+        'SELECT 1 FROM connections WHERE active=1 AND ((owner_id=? AND student_id=?) OR (owner_id=? AND student_id=?)) '
+        'UNION ALL '
+        'SELECT 1 FROM permanent_partners WHERE active=1 AND ((user_one=? AND user_two=?) OR (user_one=? AND user_two=?)) LIMIT 1',
+        (user_a, user_b, user_b, user_a, user_a, user_b, user_b, user_a),
+    ).fetchone())
+
+
+def _has_pending_or_active_relationship(c, user_a: int, user_b: int) -> bool:
+    if _has_active_relationship(c, user_a, user_b):
+        return True
+    return bool(c.execute(
+        "SELECT 1 FROM requests WHERE status='Pending' AND ((sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)) "
+        "UNION ALL "
+        "SELECT 1 FROM permanent_partner_requests WHERE status='Pending' AND ((sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)) LIMIT 1",
+        (user_a, user_b, user_b, user_a, user_a, user_b, user_b, user_a),
+    ).fetchone())
+
+
+def _try_acquire_broadcast_slot(c, publisher_id: int, cooldown_seconds: int = 1800) -> bool:
+    """Allow at most one community broadcast email per user within cooldown_seconds."""
+    now = int(time.time())
+    key = hashlib.sha256(f'broadcast-user:{publisher_id}'.encode()).hexdigest()
+    row = c.execute(
+        'SELECT window_started FROM request_rate_limits WHERE bucket=? AND subject_hash=?',
+        ('broadcast-user', key),
+    ).fetchone()
+    if row and now - row['window_started'] < cooldown_seconds:
+        return False
+    c.execute(
+        'INSERT INTO request_rate_limits(bucket,subject_hash,window_started,attempts,blocked_until) '
+        'VALUES(?,?,?,?,0) ON CONFLICT(bucket,subject_hash) DO UPDATE SET '
+        'window_started=excluded.window_started,attempts=1,blocked_until=0',
+        ('broadcast-user', key, now, 1),
+    )
+    return True
+
+
 def broadcast_email(c, title, body, details=(), exclude_user_id=None, email_body=None):
-    """Queue one community email to registered accounts except the publisher and temporary addresses."""
+    """Queue one community email to verified/registered accounts with cooldown and batch caps."""
     excluded_email = ''
     if exclude_user_id is not None:
-        excluded_user = c.execute('SELECT email FROM users WHERE id=?', (exclude_user_id,)).fetchone()
-        if excluded_user:
-            excluded_email = str(excluded_user['email'] or '').strip().casefold()
+        excluded_user = c.execute(
+            'SELECT email, COALESCE(is_guest,0) AS is_guest, COALESCE(is_quick,0) AS is_quick FROM users WHERE id=?',
+            (exclude_user_id,),
+        ).fetchone()
+        if not excluded_user or excluded_user['is_guest'] or excluded_user['is_quick']:
+            return
+        if not _try_acquire_broadcast_slot(c, int(exclude_user_id)):
+            return
+        excluded_email = str(excluded_user['email'] or '').strip().casefold()
     rows = c.execute(
         "SELECT id,email,name FROM users "
         "WHERE COALESCE(is_guest,0)=0 "
         "AND email<>'' "
-        "AND email NOT LIKE '%@quick.unilift.local'",
+        "AND email NOT LIKE '%@quick.unilift.local' "
+        "ORDER BY id DESC LIMIT 40",
     ).fetchall()
     sent = set()
     for row in rows:
@@ -760,6 +899,8 @@ def broadcast_email(c, title, body, details=(), exclude_user_id=None, email_body
             continue
         sent.add(recipient)
         c.outbox.append((recipient, title, email_body or body, details, '', ()))
+        if len(sent) >= 25:
+            break
 
 
 def taken(c, ride_id, days=None):
@@ -872,6 +1013,7 @@ class Preference(BaseModel):
 class ProfileUpdate(BaseModel):
     phone: str = Field(min_length=7, max_length=30)
     email: str = Field(default='', max_length=200)
+    current_password: str = Field(default='', max_length=128)
 
 
 class PartnerRequestBody(BaseModel):
@@ -880,6 +1022,60 @@ class PartnerRequestBody(BaseModel):
 
 class PartnerDecision(BaseModel):
     decision: str = Field(min_length=1, max_length=20)
+
+
+class DeleteAccountBody(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    confirm_text: str = Field(min_length=1, max_length=20)
+
+
+class OwnerUnlockBody(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class OwnerBannerBody(BaseModel):
+    enabled: bool = False
+    title: str = Field(default='', max_length=120)
+    message: str = Field(default='', max_length=500)
+    tone: str = Field(default='info', max_length=16)
+
+
+class OwnerBroadcastBody(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    body: str = Field(min_length=1, max_length=1000)
+    send_email: bool = False
+    user_id: Optional[int] = None
+
+
+class OwnerUserPatch(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=80)
+    email: Optional[str] = Field(default=None, max_length=200)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    student_id: Optional[str] = Field(default=None, min_length=2, max_length=40)
+    department: Optional[str] = Field(default=None, max_length=80)
+    section: Optional[str] = Field(default=None, max_length=20)
+    is_quick: Optional[bool] = None
+    permanent_match_opt_in: Optional[bool] = None
+    is_banned: Optional[bool] = None
+    new_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+
+class OwnerRidePatch(BaseModel):
+    kind: Optional[str] = None
+    origin: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    destination: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    departure_time: Optional[str] = Field(default=None, min_length=4, max_length=5)
+    return_time: Optional[str] = Field(default=None, max_length=5)
+    travel_date: Optional[str] = Field(default=None, max_length=10)
+    seats_total: Optional[int] = Field(default=None, ge=1, le=20)
+    price: Optional[int] = Field(default=None, ge=0, le=100000)
+    vehicle: Optional[str] = Field(default=None, max_length=80)
+    notes: Optional[str] = Field(default=None, max_length=500)
+    active: Optional[bool] = None
+
+
+class OwnerPassengerStatusPatch(BaseModel):
+    status: str = Field(min_length=1, max_length=20)
 
 
 @app.get('/')
@@ -915,8 +1111,12 @@ def guest_leave(token: Optional[str] = Query(default=None), authorization: Optio
     return {'ok': True}
 
 
+_DUP_ACCOUNT_MSG = 'An account with one or more of these details already exists. Log in or use different details.'
+
+
 @app.post('/api/register')
 def register(x: Register, request: Request, response: Response):
+    enforce_rate_limit('register-ip', client_ip(request), 6, 900, 900)
     email = x.email.strip().lower()
     if not is_valid_email_address(email):
         raise HTTPException(400, 'Enter a valid email.')
@@ -932,12 +1132,12 @@ def register(x: Register, request: Request, response: Response):
     if not student_tt:
         raise HTTPException(404, 'This roll number was not found in the uploaded FAST Fall 2026 student timetable. Check the roll number format.')
     with db() as c:
-        if c.execute('SELECT 1 FROM users WHERE is_quick=1 AND phone IN (%s) LIMIT 1' % ','.join('?' * len(phone_variants(x.phone))), phone_variants(x.phone)).fetchone():
-            raise HTTPException(409, 'This phone number is already registered. Log in or use a different number.')
+        if c.execute('SELECT 1 FROM users WHERE COALESCE(is_guest,0)=0 AND phone IN (%s) LIMIT 1' % ','.join('?' * len(phone_variants(x.phone))), phone_variants(x.phone)).fetchone():
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         if c.execute('SELECT 1 FROM users WHERE lower(email)=?', (email,)).fetchone():
-            raise HTTPException(409, 'This email address is already registered. Log in or use a different email.')
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         if c.execute('SELECT 1 FROM users WHERE student_id=?', (sid,)).fetchone():
-            raise HTTPException(409, 'This FAST roll number is already registered. Log in or check the roll number.')
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         try:
             cur = c.execute(
                 'INSERT INTO users(name,email,password_hash,student_id,phone,department,section,created_at) VALUES(?,?,?,?,?,?,?,?)',
@@ -945,18 +1145,14 @@ def register(x: Register, request: Request, response: Response):
             )
             uid = cur.lastrowid
         except sqlite3.IntegrityError:
-            if c.execute('SELECT 1 FROM users WHERE lower(email)=?', (email,)).fetchone():
-                raise HTTPException(409, 'This email address is already registered. Log in or use a different email.')
-            if c.execute('SELECT 1 FROM users WHERE student_id=?', (sid,)).fetchone():
-                raise HTTPException(409, 'This FAST roll number is already registered. Log in or check the roll number.')
-            raise HTTPException(409, 'Unable to create this account. Check your details or log in.')
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         tok = secrets.token_urlsafe(32)
         c.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, stamp()))
         set_session_cookies(response, tok)
         sync_user_timetable(c, uid, student_tt.get('days', {}))
         notify(c, uid, 'Welcome to UniLift', 'Your Verified Student account has been created.', email=True)
     return {
-        'token': tok,
+        'ok': True,
         'user': {
             'id': uid,
             'name': x.name.strip(),
@@ -973,6 +1169,7 @@ def register(x: Register, request: Request, response: Response):
 @app.post('/api/register/guest')
 @app.post('/api/register/quick')
 def register_quick(x: QuickRegister, request: Request, response: Response):
+    enforce_rate_limit('register-ip', client_ip(request), 6, 900, 900)
     digits = re.sub(r'\D', '', x.phone)
     if not (digits.startswith('92') and len(digits) == 12 or digits.startswith('0') and len(digits) == 11):
         raise HTTPException(400, 'Enter a valid Pakistan phone number (03XXXXXXXXX or +923XXXXXXXXX).')
@@ -983,21 +1180,25 @@ def register_quick(x: QuickRegister, request: Request, response: Response):
     sid = f"QUICK-{secrets.token_hex(5).upper()}"
     with db() as c:
         if c.execute('SELECT 1 FROM users WHERE COALESCE(is_guest,0)=0 AND phone IN (%s) LIMIT 1' % ','.join('?' * len(phone_variants(x.phone))), phone_variants(x.phone)).fetchone():
-            raise HTTPException(409, 'This phone number is already registered. Log in or use a different number.')
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         if c.execute('SELECT 1 FROM users WHERE lower(email)=?', (email,)).fetchone():
-            raise HTTPException(409, 'This email address is already registered. Log in or use a different email.')
-        cur = c.execute('INSERT INTO users(name,email,password_hash,student_id,phone,department,created_at,permanent_match_opt_in,is_guest,is_quick) VALUES(?,?,?,?,?,?,?,?,0,1)',
-            (x.name.strip(), email, hashpw(x.password), sid, x.phone.strip(), (x.university.strip() or 'General User'), stamp(), 0))
-        uid = cur.lastrowid
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
+        try:
+            cur = c.execute('INSERT INTO users(name,email,password_hash,student_id,phone,department,created_at,permanent_match_opt_in,is_guest,is_quick) VALUES(?,?,?,?,?,?,?,?,0,1)',
+                (x.name.strip(), email, hashpw(x.password), sid, x.phone.strip(), (x.university.strip() or 'General User'), stamp(), 0))
+            uid = cur.lastrowid
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         tok = secrets.token_urlsafe(32)
         c.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, stamp()))
         set_session_cookies(response, tok)
         notify(c, uid, 'Welcome to UniLift', 'Your Guest account has been created.', email=True)
-    return {'token': tok, 'user': {'id': uid, 'name': x.name.strip(), 'student_id': 'GUEST ACCOUNT', 'department': (x.university.strip() or 'General User'), 'is_guest': False, 'is_quick': True, 'phone': x.phone.strip()}}
+    return {'ok': True, 'user': {'id': uid, 'name': x.name.strip(), 'student_id': 'GUEST ACCOUNT', 'department': (x.university.strip() or 'General User'), 'is_guest': False, 'is_quick': True, 'phone': x.phone.strip()}}
 
 
 @app.post('/api/account/upgrade')
 def upgrade_account(x: UpgradeAccount, user=Depends(auth)):
+    enforce_rate_limit('upgrade-user', str(user['id']), 5, 900, 900)
     if not user.get('is_quick'):
         raise HTTPException(400, 'This account is already a Verified Student account.')
     if not valid_pk_phone(user.get('phone')):
@@ -1012,9 +1213,9 @@ def upgrade_account(x: UpgradeAccount, user=Depends(auth)):
         raise HTTPException(400, 'Enter a valid email or leave it empty.')
     with db() as c:
         if c.execute('SELECT 1 FROM users WHERE student_id=? AND id<>?', (sid, user['id'])).fetchone():
-            raise HTTPException(409, 'This roll number already has a Verified Student account.')
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         if email and c.execute('SELECT 1 FROM users WHERE lower(email)=? AND id<>?', (email, user['id'])).fetchone():
-            raise HTTPException(409, 'This email is already used by another account.')
+            raise HTTPException(409, _DUP_ACCOUNT_MSG)
         c.execute(
             'UPDATE users SET student_id=?, department=?, section=?, is_quick=0, permanent_match_opt_in=1'
             + (', email=?' if email else '')
@@ -1028,9 +1229,12 @@ def upgrade_account(x: UpgradeAccount, user=Depends(auth)):
 
 @app.post('/api/login')
 def login(x: Login, request: Request, response: Response):
+    ident = x.email.strip()
+    enforce_rate_limit('login-ip', client_ip(request), 12, 900, 900)
+    variants = phone_variants(ident) if '@' not in ident else []
+    ident_key = sorted(variants)[0] if variants else ident.lower()
+    enforce_rate_limit('login-ident', ident_key, 8, 900, 900)
     with db() as c:
-        ident = x.email.strip()
-        variants = phone_variants(ident) if '@' not in ident else []
         sql = 'SELECT * FROM users WHERE (lower(email)=?' + (' OR phone IN (%s)' % ','.join('?' * len(variants)) if variants else '') + ') AND COALESCE(is_guest,0)=0 ORDER BY is_quick ASC'
         candidates = c.execute(sql, [ident.lower(), *variants]).fetchall()
         u = None
@@ -1048,6 +1252,8 @@ def login(x: Login, request: Request, response: Response):
                 pass
             security_log.warning('Failed login attempt from %s.', client_ip(request))
             raise HTTPException(401, 'Incorrect email/phone or password.')
+        if dict(u).get('is_banned'):
+            raise HTTPException(403, 'Your account has been suspended by an administrator.')
         if needs_rehash:
             c.execute('UPDATE users SET password_hash=? WHERE id=?', (hashpw(x.password), u['id']))
         tok = secrets.token_urlsafe(32)
@@ -1056,7 +1262,7 @@ def login(x: Login, request: Request, response: Response):
         rec = student_timetables().get(u['student_id'])
         if rec:
             sync_user_timetable(c, u['id'], rec.get('days', {}))
-    return {'token': tok, 'user': safe_user(u)}
+    return {'ok': True, 'user': safe_user(u)}
 
 
 @app.post('/api/password/forgot')
@@ -1098,6 +1304,7 @@ def forgot_password(x: ForgotPassword, request: Request):
 def reset_password(x: ResetPassword, request: Request, response: Response):
     enforce_rate_limit('password-reset-ip', client_ip(request), 10, 900, 900)
     email = x.email.strip().lower()
+    enforce_rate_limit('password-reset-email', email, 5, 900, 900)
     if not is_valid_email_address(email):
         raise HTTPException(400, 'Enter a valid email address.')
     code = re.sub(r'\D', '', x.code)
@@ -1200,15 +1407,45 @@ def me(user=Depends(auth)):
             'is_guest': True,
             'permanent_match_opt_in': 0,
         }
-    user.pop('password_hash', None)
-    user.pop('avatar_data', None)
-    user.pop('avatar_mime', None)
-    if user.get('is_quick'):
-        user['student_id'] = 'GUEST ACCOUNT'
-        user['department'] = user.get('department') or 'Community member'
-    user.pop('leave_at', None)
-    user['is_guest'] = False
-    return user
+    is_quick = bool(user.get('is_quick'))
+    with db() as c:
+        banner = get_site_banner(c)
+    return {
+        'id': user['id'],
+        'name': user['name'],
+        'email': user.get('email') or '',
+        'student_id': 'GUEST ACCOUNT' if is_quick else user['student_id'],
+        'department': (user.get('department') or 'Community member') if is_quick else (user.get('department') or ''),
+        'section': user.get('section') or '',
+        'phone': user.get('phone') or '',
+        'created_at': user.get('created_at') or '',
+        'permanent_match_opt_in': int(user.get('permanent_match_opt_in', 1)),
+        'is_guest': False,
+        'is_quick': is_quick,
+        'banner': banner,
+    }
+
+
+@app.get('/api/public/notice')
+def public_notice():
+    with db() as c:
+        return get_site_banner(c)
+
+
+@app.post('/api/account/delete')
+def delete_own_account(x: DeleteAccountBody, request: Request, response: Response, user=Depends(auth)):
+    enforce_rate_limit('account-delete-user', str(user['id']), 5, 900, 900)
+    if user.get('is_guest'):
+        raise HTTPException(400, 'Temporary guests can use Log out to clear their session.')
+    if x.confirm_text.strip().upper() != 'DELETE':
+        raise HTTPException(400, 'Type DELETE to confirm permanent account deletion.')
+    if not verify_password(x.password, user['password_hash'])[0]:
+        raise HTTPException(403, 'Incorrect password. Your account was not deleted.')
+    with db() as c:
+        purge_user_records(c, user['id'], only_guest=False)
+    clear_session_cookies(response)
+    security_log.info('User id=%s permanently deleted their own account from %s.', user['id'], client_ip(request))
+    return {'ok': True, 'message': 'Your account and all associated data have been permanently deleted.'}
 
 
 @app.post('/api/profile')
@@ -1216,14 +1453,19 @@ def update_profile(x: ProfileUpdate, user=Depends(auth)):
     phone_digits = re.sub(r'\D', '', x.phone)
     if not (phone_digits.startswith('92') and len(phone_digits) == 12 or phone_digits.startswith('0') and len(phone_digits) == 11):
         raise HTTPException(400, 'Enter a valid Pakistan phone number (03XXXXXXXXX or +923XXXXXXXXX).')
+    email = x.email.strip().lower()
+    current_email = str(user.get('email') or '').strip().lower()
+    email_changed = bool(email and email != current_email)
+    if email_changed:
+        if not is_valid_email_address(email):
+            raise HTTPException(400, 'Enter a valid email.')
+        if not x.current_password or not verify_password(x.current_password, user['password_hash'])[0]:
+            raise HTTPException(403, 'Enter your current password to update your email address.')
     with db() as c:
         c.execute('UPDATE users SET phone=? WHERE id=?', (x.phone.strip(), user['id']))
-        email = x.email.strip().lower()
-        if email:
-            if not is_valid_email_address(email):
-                raise HTTPException(400, 'Enter a valid email.')
+        if email_changed:
             if c.execute('SELECT 1 FROM users WHERE lower(email)=? AND id<>?', (email, user['id'])).fetchone():
-                raise HTTPException(409, 'This email is already used by another account.')
+                raise HTTPException(409, 'Unable to update email with that address.')
             c.execute('UPDATE users SET email=? WHERE id=?', (email, user['id']))
     return {'ok': True}
 
@@ -1255,6 +1497,7 @@ def get_preference(user=Depends(auth)):
 
 @app.post('/api/rides')
 def create_ride(x: Ride, user=Depends(auth)):
+    enforce_rate_limit('create-ride-user', str(user['id']), 10, 3600, 1800)
     if x.kind not in ('Permanent', 'Instant'):
         raise HTTPException(400, 'Choose Permanent or Instant.')
     if any(day not in WEEKDAYS for day in x.days) or len(set(x.days)) != len(x.days):
@@ -1454,6 +1697,7 @@ def close_ride(rid: int, user=Depends(auth)):
 
 @app.post('/api/rides/{rid}/request')
 def request_join(rid: int, x: RequestBody, user=Depends(auth)):
+    enforce_rate_limit('ride-action-user', str(user['id']), 30, 3600, 900)
     with db() as c:
         r = c.execute('SELECT * FROM rides WHERE id=? AND active=1', (rid,)).fetchone()
         if not r:
@@ -1492,6 +1736,7 @@ def request_join(rid: int, x: RequestBody, user=Depends(auth)):
 
 @app.post('/api/rides/{rid}/invite/{student_id}')
 def invite(rid: int, student_id: int, x: RequestBody, user=Depends(auth)):
+    enforce_rate_limit('ride-action-user', str(user['id']), 30, 3600, 900)
     with db() as c:
         r = c.execute('SELECT * FROM rides WHERE id=? AND owner_id=? AND active=1', (rid, user['id'])).fetchone()
         if not r:
@@ -1531,6 +1776,7 @@ def invite(rid: int, student_id: int, x: RequestBody, user=Depends(auth)):
 
 @app.post('/api/passenger-requests')
 def create_passenger_request(x: PassengerRequestBody, user=Depends(auth)):
+    enforce_rate_limit('create-preq-user', str(user['id']), 10, 3600, 1800)
     try:
         d = date.fromisoformat(x.travel_date)
     except ValueError:
@@ -1793,12 +2039,17 @@ def complete_connection(cn_id: int, user=Depends(auth)):
 
 @app.get('/api/students/{student_id}')
 def student_profile(student_id: int, user=Depends(auth)):
+    viewer_unverified = bool(user.get('is_guest') or user.get('is_quick'))
     with db() as c:
         cleanup_stale_guests(c)
-        u = c.execute('SELECT id,name,student_id,department,phone,COALESCE(is_guest,0) AS is_guest,COALESCE(is_quick,0) AS is_quick FROM users WHERE id=?', (student_id,)).fetchone()
+        u = c.execute(
+            'SELECT id,name,student_id,department,phone,COALESCE(permanent_match_opt_in,1) AS permanent_match_opt_in,'
+            'COALESCE(is_guest,0) AS is_guest,COALESCE(is_quick,0) AS is_quick FROM users WHERE id=?',
+            (student_id,),
+        ).fetchone()
         if not u:
             raise HTTPException(404, 'Student not found.')
-        is_connected = user['id'] == student_id or bool(c.execute('SELECT 1 FROM connections WHERE ((owner_id=? AND student_id=?) OR (owner_id=? AND student_id=?)) AND active=1 UNION ALL SELECT 1 FROM permanent_partners WHERE active=1 AND ((user_one=? AND user_two=?) OR (user_one=? AND user_two=?)) LIMIT 1', (user['id'], student_id, student_id, user['id'], user['id'], student_id, student_id, user['id'])).fetchone())
+        is_connected = _has_active_relationship(c, user['id'], student_id)
         phone = u['phone'] if is_connected else ''
         if u['is_guest']:
             return {
@@ -1814,24 +2065,58 @@ def student_profile(student_id: int, user=Depends(auth)):
             }
         if u['is_quick']:
             return {'id':u['id'],'name':u['name'],'student_id':'COMMUNITY ACCOUNT','department':u['department'] or 'Community member','phone':phone,'is_connected':is_connected,'is_guest':False,'is_quick':True,'schedule':{},'today':datetime.now().strftime('%A')}
-        rec = student_timetables().get(u['student_id'], {})
-        schedule = normalize_timetable(rec.get('days', {}))
-        own_row = c.execute('SELECT schedule_json FROM timetable WHERE user_id=? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
+        can_view_schedule = (
+            user['id'] == student_id
+            or (
+                not viewer_unverified
+                and (bool(u['permanent_match_opt_in']) or _has_pending_or_active_relationship(c, user['id'], student_id))
+            )
+        )
+        schedule = {}
         compatibility = None
         shared_days = []
-        if own_row and schedule:
-            compatibility, shared_days = _partner_compatibility(json.loads(own_row['schedule_json'] or '{}'), schedule)
-    return {**dict(u), 'is_guest': False, 'phone': phone, 'is_connected': is_connected, 'schedule': schedule, 'today': datetime.now().strftime('%A'), 'compatibility': compatibility, 'shared_days': shared_days}
+        if can_view_schedule:
+            rec = student_timetables().get(u['student_id'], {})
+            schedule = normalize_timetable(rec.get('days', {}))
+            own_row = c.execute('SELECT schedule_json FROM timetable WHERE user_id=? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
+            if own_row and schedule:
+                compatibility, shared_days = _partner_compatibility(json.loads(own_row['schedule_json'] or '{}'), schedule)
+        visible_sid = u['student_id'] if (user['id'] == student_id or not viewer_unverified or is_connected) else 'VERIFIED MEMBER'
+    return {
+        'id': u['id'],
+        'name': u['name'],
+        'student_id': visible_sid,
+        'department': u['department'],
+        'is_quick': False,
+        'is_guest': False,
+        'phone': phone,
+        'is_connected': is_connected,
+        'schedule': schedule,
+        'today': datetime.now().strftime('%A'),
+        'compatibility': compatibility,
+        'shared_days': shared_days,
+    }
 
 
 @app.get('/api/discover/students')
 def discover(q: str = '', user=Depends(auth)):
+    viewer_unverified = bool(user.get('is_guest') or user.get('is_quick'))
     with db() as c:
         cleanup_stale_guests(c)
-        rows = c.execute(
-            'SELECT id,name,CASE WHEN COALESCE(is_quick,0)=1 THEN \'COMMUNITY ACCOUNT\' ELSE student_id END AS student_id,department,COALESCE(is_quick,0) AS is_quick FROM users WHERE id<>? AND COALESCE(is_guest,0)=0 AND (name LIKE ? OR student_id LIKE ? OR department LIKE ?) ORDER BY name LIMIT 50',
-            (user['id'], f'%{q}%', f'%{q}%', f'%{q}%'),
-        ).fetchall()
+        if viewer_unverified:
+            rows = c.execute(
+                "SELECT id,name,CASE WHEN COALESCE(is_quick,0)=1 THEN 'COMMUNITY ACCOUNT' ELSE 'VERIFIED MEMBER' END AS student_id,"
+                "department,COALESCE(is_quick,0) AS is_quick FROM users "
+                "WHERE id<>? AND COALESCE(is_guest,0)=0 AND (name LIKE ? OR department LIKE ?) ORDER BY name LIMIT 50",
+                (user['id'], f'%{q}%', f'%{q}%'),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT id,name,CASE WHEN COALESCE(is_quick,0)=1 THEN 'COMMUNITY ACCOUNT' ELSE student_id END AS student_id,"
+                "department,COALESCE(is_quick,0) AS is_quick FROM users "
+                "WHERE id<>? AND COALESCE(is_guest,0)=0 AND (name LIKE ? OR student_id LIKE ? OR department LIKE ?) ORDER BY name LIMIT 50",
+                (user['id'], f'%{q}%', f'%{q}%', f'%{q}%'),
+            ).fetchall()
         return [dict(r) for r in rows]
 
 
@@ -1881,7 +2166,7 @@ def sync_updates(user=Depends(auth)):
 
 
 @app.get('/api/public/rides')
-def public_rides(kind: Optional[str] = None):
+def public_rides(kind: Optional[str] = None, user=Depends(auth)):
     with db() as c:
         auto_archive_expired_rides(c)
         today_str = date.today().isoformat()
@@ -1912,7 +2197,7 @@ def public_rides(kind: Optional[str] = None):
 
 
 @app.get('/api/public/passenger-requests')
-def public_passenger_requests():
+def public_passenger_requests(user=Depends(auth)):
     with db() as c:
         cleanup_stale_guests(c)
         rows = c.execute("SELECT p.id,p.origin,p.destination,p.travel_date,p.departure_time,p.seats,p.budget,p.message,p.status,u.name AS requester_name,u.department AS requester_department,u.is_guest AS requester_is_guest FROM passenger_requests p JOIN users u ON u.id=p.requester_id WHERE p.status='Open' ORDER BY p.created_at DESC LIMIT 60").fetchall()
@@ -1957,11 +2242,17 @@ def ride_history(user=Depends(auth)):
             item['owner_phone'] = None
             if r['owner_id'] == user['id']:
                 parts = c.execute('SELECT u.id,u.name,u.student_id,u.department,u.phone,u.is_guest,cn.seats FROM connections cn JOIN users u ON u.id=cn.student_id WHERE cn.ride_id=?', (r['id'],)).fetchall()
-                item['participants'] = [mask_guest_fields(dict(p), 'is_guest', 'name', 'student_id', 'department') for p in parts]
+                sanitized_parts = []
+                for p in parts:
+                    pd = dict(p)
+                    if not _has_active_relationship(c, user['id'], int(pd['id'])):
+                        pd['phone'] = ''
+                    sanitized_parts.append(mask_guest_fields(pd, 'is_guest', 'name', 'student_id', 'department'))
+                item['participants'] = sanitized_parts
             else:
                 cn = c.execute('SELECT * FROM connections WHERE ride_id=? AND student_id=?', (r['id'], user['id'])).fetchone()
                 item['reserved_seats'] = cn['seats'] if cn else 0
-                item['owner_phone'] = r['owner_phone'] if cn else None
+                item['owner_phone'] = r['owner_phone'] if (cn and _has_active_relationship(c, user['id'], int(r['owner_id']))) else None
             out.append(item)
         return out
 
@@ -2031,6 +2322,7 @@ def permanent_partner_matches(user=Depends(auth)):
 
 @app.post('/api/permanent-partners/requests/{student_id}')
 def create_permanent_partner_request(student_id:int,x:PartnerRequestBody,user=Depends(auth)):
+    enforce_rate_limit('ride-action-user', str(user['id']), 30, 3600, 900)
     if user.get('is_guest') or user.get('is_quick'):
         raise HTTPException(403,'Permanent partner matching is available to verified FASTian accounts only.')
     if student_id==user['id']:
@@ -2117,6 +2409,8 @@ def end_permanent_partnership(partner_id:int,user=Depends(auth)):
 
 @app.get('/api/students/{student_id}/permanent-rides')
 def student_permanent_rides(student_id: int, user=Depends(auth)):
+    if user.get('is_guest') or user.get('is_quick'):
+        raise HTTPException(403, 'Permanent rides are available to verified FASTian accounts only.')
     with db() as c:
         rows = c.execute("SELECT * FROM rides WHERE owner_id=? AND kind='Permanent' AND active=1 ORDER BY created_at DESC", (student_id,)).fetchall()
         return [ride_dict(c, r, user['id']) for r in rows]
@@ -2124,6 +2418,7 @@ def student_permanent_rides(student_id: int, user=Depends(auth)):
 
 @app.post('/api/rides/{rid}/permanent-request')
 def permanent_request(rid: int, x: RequestBody, user=Depends(auth)):
+    enforce_rate_limit('ride-action-user', str(user['id']), 30, 3600, 900)
     if user.get('is_quick'):
         raise HTTPException(403, 'Permanent matching is available to verified FASTian accounts only.')
     with db() as c:
@@ -2168,6 +2463,403 @@ def permanent_request(rid: int, x: RequestBody, user=Depends(auth)):
         sender_label = 'Guest' if user.get('is_guest') else user['name']
         notify(c, r['owner_id'], 'Permanent carpool request', f"{sender_label} wants to connect for {', '.join(days)} ({compatibility}% timetable match). Estimated contribution: Rs {fare} per seat.", email=True, details=ride_details(sender_label, r, x.pickup, x.dropoff, days, x.seats, fare), email_actions=email_request_actions(cur.lastrowid, r['owner_id']))
     return {'ok': True, 'request_id': cur.lastrowid, 'fare': fare, 'message': 'Permanent carpool request sent.'}
+
+
+@app.post('/api/_sys/unlock', include_in_schema=False)
+def sys_unlock(x: OwnerUnlockBody, request: Request, response: Response):
+    expected = owner_password()
+    if not expected:
+        raise HTTPException(404, 'Not found.')
+    ip = client_ip(request)
+    enforce_rate_limit('owner-unlock-ip', ip, 5, 900, 1800)
+    if not hmac.compare_digest(x.password.encode('utf-8'), expected.encode('utf-8')):
+        security_log.warning('Failed owner unlock attempt from %s.', ip)
+        raise HTTPException(401, 'Invalid passcode.')
+    tok = secrets.token_urlsafe(36)
+    now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+    exp = (now_dt + timedelta(seconds=OWNER_SESSION_TTL_SECONDS)).isoformat(timespec='seconds')
+    ip_hash = hashlib.sha256(ip.encode()).hexdigest()[:16]
+    with db() as c:
+        c.execute('DELETE FROM owner_sessions WHERE expires_at<?', (stamp(),))
+        c.execute('INSERT INTO owner_sessions(token,created_at,expires_at,ip_hash) VALUES(?,?,?,?)', (tok, stamp(), exp, ip_hash))
+    set_owner_cookies(response, request, tok)
+    security_log.info('Owner console unlocked from %s.', ip)
+    return {'ok': True}
+
+
+@app.post('/api/_sys/lock', include_in_schema=False)
+def sys_lock(request: Request, response: Response):
+    tok = request.cookies.get(OWNER_COOKIE, '')
+    if tok:
+        with db() as c:
+            c.execute('DELETE FROM owner_sessions WHERE token=?', (tok,))
+    clear_owner_cookie(response)
+    return {'ok': True}
+
+
+@app.get('/api/_sys/status', include_in_schema=False)
+def sys_status(_=Depends(require_owner)):
+    return {'ok': True}
+
+
+@app.get('/api/_sys/overview', include_in_schema=False)
+def sys_overview(_=Depends(require_owner)):
+    with db() as c:
+        users_rows = c.execute(
+            'SELECT u.id,u.name,u.email,u.student_id,u.department,u.section,u.phone,u.created_at,'
+            'COALESCE(u.permanent_match_opt_in,1) AS permanent_match_opt_in,'
+            'COALESCE(u.is_guest,0) AS is_guest,COALESCE(u.is_quick,0) AS is_quick,'
+            'COALESCE(u.is_banned,0) AS is_banned,'
+            '(SELECT COUNT(*) FROM rides r WHERE r.owner_id=u.id) AS rides_count,'
+            '(SELECT COUNT(*) FROM connections cn WHERE (cn.owner_id=u.id OR cn.student_id=u.id) AND cn.active=1) AS connections_count,'
+            '(SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id) AS sessions_count '
+            'FROM users u ORDER BY u.id DESC'
+        ).fetchall()
+        rides_rows = c.execute(
+            'SELECT r.*,u.name AS owner_name,u.phone AS owner_phone,u.email AS owner_email,u.student_id AS owner_roll '
+            'FROM rides r JOIN users u ON u.id=r.owner_id ORDER BY r.id DESC'
+        ).fetchall()
+        req_rows = c.execute(
+            'SELECT q.*,r.origin,r.destination,r.kind,r.departure_time,'
+            'su.name AS sender_name,su.phone AS sender_phone,'
+            'ru.name AS recipient_name,ru.phone AS recipient_phone '
+            'FROM requests q JOIN rides r ON r.id=q.ride_id '
+            'JOIN users su ON su.id=q.sender_id JOIN users ru ON ru.id=q.recipient_id '
+            'ORDER BY q.id DESC'
+        ).fetchall()
+        conn_rows = c.execute(
+            'SELECT cn.*,r.origin,r.destination,r.departure_time,'
+            'ou.name AS owner_name,ou.phone AS owner_phone,'
+            'su.name AS student_name,su.phone AS student_phone '
+            'FROM connections cn JOIN rides r ON r.id=cn.ride_id '
+            'JOIN users ou ON ou.id=cn.owner_id JOIN users su ON su.id=cn.student_id '
+            'ORDER BY cn.id DESC'
+        ).fetchall()
+        pr_rows = c.execute(
+            'SELECT p.*,u.name AS requester_name,u.phone AS requester_phone,u.student_id AS requester_roll '
+            'FROM passenger_requests p JOIN users u ON u.id=p.requester_id ORDER BY p.id DESC'
+        ).fetchall()
+        preq_rows = c.execute(
+            'SELECT pq.*,su.name AS sender_name,ru.name AS recipient_name '
+            'FROM permanent_partner_requests pq JOIN users su ON su.id=pq.sender_id JOIN users ru ON ru.id=pq.recipient_id '
+            'ORDER BY pq.id DESC'
+        ).fetchall()
+        partner_rows = c.execute(
+            'SELECT pp.*,u1.name AS user_one_name,u2.name AS user_two_name '
+            'FROM permanent_partners pp JOIN users u1 ON u1.id=pp.user_one JOIN users u2 ON u2.id=pp.user_two '
+            'ORDER BY pp.id DESC'
+        ).fetchall()
+        notif_rows = c.execute(
+            'SELECT n.*,u.name AS user_name,u.email AS user_email '
+            'FROM notifications n JOIN users u ON u.id=n.user_id ORDER BY n.id DESC LIMIT 150'
+        ).fetchall()
+        rate_rows = c.execute(
+            'SELECT bucket,subject_hash,window_started,attempts,blocked_until '
+            'FROM request_rate_limits ORDER BY blocked_until DESC, window_started DESC LIMIT 100'
+        ).fetchall()
+        banner = get_site_banner(c)
+        users_list = [dict(r) for r in users_rows]
+        rides_list = []
+        for r in rides_rows:
+            rd = dict(r)
+            rd['taken'] = taken(c, r['id'])
+            rd['days'] = json.loads(rd.get('days_json') or '[]')
+            rd['route_stops'] = json.loads(rd.get('route_stops_json') or '[]')
+            rd['stop_prices'] = json.loads(rd.get('stop_prices_json') or '{}')
+            rides_list.append(rd)
+        reqs_list = [dict(r) for r in req_rows]
+        conns_list = [dict(r) for r in conn_rows]
+        pr_list = [dict(r) for r in pr_rows]
+        preq_list = [dict(r) for r in preq_rows]
+        partner_list = [dict(r) for r in partner_rows]
+        notifs_list = [dict(r) for r in notif_rows]
+        rates_list = [dict(r) for r in rate_rows]
+
+    stats = {
+        'total_users': len([u for u in users_list if not u['is_guest']]),
+        'student_users': len([u for u in users_list if not u['is_guest'] and not u['is_quick']]),
+        'community_users': len([u for u in users_list if not u['is_guest'] and u['is_quick']]),
+        'banned_users': len([u for u in users_list if u['is_banned']]),
+        'guest_users': len([u for u in users_list if u['is_guest']]),
+        'active_sessions': sum(int(u.get('sessions_count') or 0) for u in users_list),
+        'total_rides': len(rides_list),
+        'active_rides': len([r for r in rides_list if r['active']]),
+        'pending_requests': len([q for q in reqs_list if q['status'] == 'Pending']),
+        'total_requests': len(reqs_list),
+        'active_connections': len([cn for cn in conns_list if cn['active']]),
+        'total_connections': len(conns_list),
+        'open_passenger_requests': len([p for p in pr_list if p['status'] == 'Open']),
+        'total_passenger_requests': len(pr_list),
+        'active_partners': len([pp for pp in partner_list if pp['active']]),
+        'rate_limit_entries': len(rates_list),
+        'smtp_configured': is_configured(),
+        'timetables_loaded': len(student_timetables()),
+    }
+    return {
+        'stats': stats,
+        'banner': banner,
+        'users': users_list,
+        'rides': rides_list,
+        'requests': reqs_list,
+        'connections': conns_list,
+        'passenger_requests': pr_list,
+        'partner_requests': preq_list,
+        'partners': partner_list,
+        'notifications': notifs_list,
+        'rate_limits': rates_list,
+    }
+
+
+@app.post('/api/_sys/banner', include_in_schema=False)
+def sys_update_banner(x: OwnerBannerBody, _=Depends(require_owner)):
+    tone = x.tone if x.tone in ('info', 'warn', 'success') else 'info'
+    payload = json.dumps({
+        'enabled': bool(x.enabled),
+        'title': x.title.strip(),
+        'message': x.message.strip(),
+        'tone': tone,
+    })
+    with db() as c:
+        c.execute(
+            'INSERT INTO site_settings(key,value,updated_at) VALUES(?,?,?) '
+            'ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',
+            ('banner', payload, stamp()),
+        )
+    return {'ok': True}
+
+
+@app.post('/api/_sys/broadcast', include_in_schema=False)
+def sys_broadcast(x: OwnerBroadcastBody, _=Depends(require_owner)):
+    count = 0
+    with db() as c:
+        if x.user_id is not None:
+            u = c.execute('SELECT id,email FROM users WHERE id=?', (x.user_id,)).fetchone()
+            if not u:
+                raise HTTPException(404, 'User not found.')
+            can_email = bool(x.send_email and is_valid_email_address(str(u['email'] or '')) and not str(u['email']).endswith('.local'))
+            notify(c, u['id'], x.title.strip(), x.body.strip(), email=can_email)
+            count = 1
+        else:
+            rows = c.execute("SELECT id,email FROM users WHERE COALESCE(is_guest,0)=0 AND COALESCE(is_banned,0)=0").fetchall()
+            for r in rows:
+                can_email = bool(x.send_email and is_valid_email_address(str(r['email'] or '')) and not str(r['email']).endswith('.local'))
+                notify(c, r['id'], x.title.strip(), x.body.strip(), email=can_email)
+                count += 1
+    return {'ok': True, 'recipients': count}
+
+
+@app.patch('/api/_sys/users/{uid}', include_in_schema=False)
+def sys_patch_user(uid: int, x: OwnerUserPatch, _=Depends(require_owner)):
+    with db() as c:
+        u = c.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone()
+        if not u:
+            raise HTTPException(404, 'User not found.')
+        updates = {}
+        if x.name is not None:
+            updates['name'] = x.name.strip()
+        if x.email is not None:
+            em = x.email.strip().lower()
+            if em and c.execute('SELECT 1 FROM users WHERE lower(email)=? AND id<>?', (em, uid)).fetchone():
+                raise HTTPException(409, 'Email is already in use by another account.')
+            updates['email'] = em
+        if x.phone is not None:
+            updates['phone'] = x.phone.strip()
+        if x.student_id is not None:
+            sid = x.student_id.strip().upper()
+            if c.execute('SELECT 1 FROM users WHERE student_id=? AND id<>?', (sid, uid)).fetchone():
+                raise HTTPException(409, 'Roll number / Student ID already exists.')
+            updates['student_id'] = sid
+        if x.department is not None:
+            updates['department'] = x.department.strip()
+        if x.section is not None:
+            updates['section'] = x.section.strip().upper()
+        if x.is_quick is not None:
+            updates['is_quick'] = 1 if x.is_quick else 0
+        if x.permanent_match_opt_in is not None:
+            updates['permanent_match_opt_in'] = 1 if x.permanent_match_opt_in else 0
+        if x.is_banned is not None:
+            updates['is_banned'] = 1 if x.is_banned else 0
+        if x.new_password is not None and x.new_password.strip():
+            updates['password_hash'] = hashpw(x.new_password)
+        if updates:
+            cols_sql = ', '.join(f'{k}=?' for k in updates.keys())
+            try:
+                c.execute(f'UPDATE users SET {cols_sql} WHERE id=?', [*updates.values(), uid])
+            except sqlite3.IntegrityError:
+                raise HTTPException(409, 'Unique constraint conflict while updating user.')
+            if updates.get('is_banned') == 1 or 'password_hash' in updates:
+                c.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+            if 'student_id' in updates:
+                rec = student_timetables().get(updates['student_id'])
+                if rec:
+                    sync_user_timetable(c, uid, rec.get('days', {}))
+    return {'ok': True}
+
+
+@app.post('/api/_sys/users/{uid}/logout', include_in_schema=False)
+def sys_force_logout_user(uid: int, _=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+    return {'ok': True}
+
+
+@app.post('/api/_sys/users/{uid}/impersonate', include_in_schema=False)
+def sys_impersonate_user(uid: int, response: Response, _=Depends(require_owner)):
+    with db() as c:
+        u = c.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone()
+        if not u:
+            raise HTTPException(404, 'User not found.')
+        tok = secrets.token_urlsafe(32)
+        c.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, stamp()))
+    set_session_cookies(response, tok)
+    return {'ok': True, 'user_id': uid, 'name': u['name']}
+
+
+@app.delete('/api/_sys/users/{uid}', include_in_schema=False)
+def sys_delete_user(uid: int, _=Depends(require_owner)):
+    with db() as c:
+        if not c.execute('SELECT 1 FROM users WHERE id=?', (uid,)).fetchone():
+            raise HTTPException(404, 'User not found.')
+        purge_user_records(c, uid, only_guest=False)
+    return {'ok': True}
+
+
+@app.patch('/api/_sys/rides/{rid}', include_in_schema=False)
+def sys_patch_ride(rid: int, x: OwnerRidePatch, _=Depends(require_owner)):
+    with db() as c:
+        if not c.execute('SELECT 1 FROM rides WHERE id=?', (rid,)).fetchone():
+            raise HTTPException(404, 'Ride not found.')
+        updates = {}
+        if x.kind is not None and x.kind in ('Instant', 'Permanent'):
+            updates['kind'] = x.kind
+        if x.origin is not None:
+            updates['origin'] = x.origin.strip()
+        if x.destination is not None:
+            updates['destination'] = x.destination.strip()
+        if x.departure_time is not None:
+            updates['departure_time'] = x.departure_time.strip()
+        if x.return_time is not None:
+            updates['return_time'] = x.return_time.strip()
+        if x.travel_date is not None:
+            updates['travel_date'] = x.travel_date.strip() or None
+        if x.seats_total is not None:
+            updates['seats_total'] = int(x.seats_total)
+        if x.price is not None:
+            updates['price'] = int(x.price)
+        if x.vehicle is not None:
+            updates['vehicle'] = x.vehicle.strip()
+        if x.notes is not None:
+            updates['notes'] = x.notes.strip()
+        if x.active is not None:
+            updates['active'] = 1 if x.active else 0
+        if updates:
+            cols_sql = ', '.join(f'{k}=?' for k in updates.keys())
+            c.execute(f'UPDATE rides SET {cols_sql} WHERE id=?', [*updates.values(), rid])
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/rides/{rid}', include_in_schema=False)
+def sys_delete_ride(rid: int, _=Depends(require_owner)):
+    with db() as c:
+        if not c.execute('SELECT 1 FROM rides WHERE id=?', (rid,)).fetchone():
+            raise HTTPException(404, 'Ride not found.')
+        c.execute('DELETE FROM connections WHERE ride_id=?', (rid,))
+        c.execute('DELETE FROM requests WHERE ride_id=?', (rid,))
+        c.execute('DELETE FROM rides WHERE id=?', (rid,))
+    return {'ok': True}
+
+
+@app.post('/api/_sys/requests/{qid}/decision', include_in_schema=False)
+def sys_decide_request(qid: int, x: Decision, _=Depends(require_owner)):
+    if x.decision not in ('Accepted', 'Declined', 'Cancelled', 'Pending'):
+        raise HTTPException(400, 'Invalid status.')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        q = c.execute('SELECT * FROM requests WHERE id=?', (qid,)).fetchone()
+        if not q:
+            raise HTTPException(404, 'Request not found.')
+        r = c.execute('SELECT * FROM rides WHERE id=?', (q['ride_id'],)).fetchone()
+        c.execute('UPDATE requests SET status=?,updated_at=? WHERE id=?', (x.decision, stamp(), qid))
+        if x.decision == 'Accepted' and r:
+            reqdays = json.loads(q['days_json'] or '[]') or json.loads(r['days_json'] or '[]')
+            student = q['sender_id'] if q['request_type'] == 'Join' else q['recipient_id']
+            c.execute(
+                'INSERT OR IGNORE INTO connections(ride_id,owner_id,student_id,request_id,seats,kind,days_json,created_at,active,fare) VALUES(?,?,?,?,?,?,?,?,1,?)',
+                (q['ride_id'], r['owner_id'], student, qid, q['seats'], r['kind'], json.dumps(reqdays), stamp(), int(q['fare'] or r['price'])),
+            )
+        elif x.decision in ('Declined', 'Cancelled'):
+            c.execute('DELETE FROM connections WHERE request_id=?', (qid,))
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/requests/{qid}', include_in_schema=False)
+def sys_delete_request(qid: int, _=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM connections WHERE request_id=?', (qid,))
+        c.execute('DELETE FROM requests WHERE id=?', (qid,))
+    return {'ok': True}
+
+
+@app.post('/api/_sys/connections/{cid}/toggle', include_in_schema=False)
+def sys_toggle_connection(cid: int, _=Depends(require_owner)):
+    with db() as c:
+        row = c.execute('SELECT active FROM connections WHERE id=?', (cid,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Connection not found.')
+        c.execute('UPDATE connections SET active=? WHERE id=?', (0 if row['active'] else 1, cid))
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/connections/{cid}', include_in_schema=False)
+def sys_delete_connection(cid: int, _=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM connections WHERE id=?', (cid,))
+    return {'ok': True}
+
+
+@app.patch('/api/_sys/passenger-requests/{pid}', include_in_schema=False)
+def sys_patch_passenger_request(pid: int, x: OwnerPassengerStatusPatch, _=Depends(require_owner)):
+    if x.status not in ('Open', 'Closed', 'Cancelled'):
+        raise HTTPException(400, 'Invalid status.')
+    with db() as c:
+        c.execute('UPDATE passenger_requests SET status=? WHERE id=?', (x.status, pid))
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/passenger-requests/{pid}', include_in_schema=False)
+def sys_delete_passenger_request(pid: int, _=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM passenger_requests WHERE id=?', (pid,))
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/partners/{pid}', include_in_schema=False)
+def sys_delete_partner(pid: int, _=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM permanent_partners WHERE id=?', (pid,))
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/partner-requests/{pqid}', include_in_schema=False)
+def sys_delete_partner_request(pqid: int, _=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM permanent_partners WHERE request_id=?', (pqid,))
+        c.execute('DELETE FROM permanent_partner_requests WHERE id=?', (pqid,))
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/notifications/{nid}', include_in_schema=False)
+def sys_delete_notification(nid: int, _=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM notifications WHERE id=?', (nid,))
+    return {'ok': True}
+
+
+@app.delete('/api/_sys/rate-limits', include_in_schema=False)
+def sys_clear_rate_limits(_=Depends(require_owner)):
+    with db() as c:
+        c.execute('DELETE FROM request_rate_limits')
+    return {'ok': True}
 
 
 if __name__ == '__main__':
