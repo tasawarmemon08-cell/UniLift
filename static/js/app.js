@@ -1077,7 +1077,6 @@ function profilePage(){
       <div class="notice" style="margin-top:14px">Your community account is saved. You can offer and request Instant rides, browse rides and receive notifications.</div>
       <label>Phone number (required)</label><input id="phone" type="tel" value="${esc(me.phone||'')}" placeholder="03XXXXXXXXX">
       <label>Email (for ride updates)</label><input id="email" type="email" value="${esc(realEmail())}" placeholder="you@example.com">
-      <label>Current password <span class="muted">(required only if changing email)</span></label><input id="profile_password" type="password" autocomplete="current-password" placeholder="Enter password to change email">
       <button class="btn soft" style="margin-top:10px" onclick="savePhone()">Save contact details</button>
     </div>
     <div class="panel danger-zone">
@@ -1103,7 +1102,6 @@ function profilePage(){
     <label>Phone number</label>
     <input id="phone" placeholder="03xx-xxxxxxx" value="${esc(me.phone||'')}">
     <label>Email (for ride updates)</label><input id="email" type="email" value="${esc(realEmail())}" placeholder="you@example.com">
-    <label>Current password <span class="muted">(required only if changing email)</span></label><input id="profile_password" type="password" autocomplete="current-password" placeholder="Enter password to change email">
     <button class="btn soft" style="margin-top:10px" onclick="savePhone()">Save contact details</button>
     <div class="muted" style="margin-top:8px;">Your number is never public. It is revealed only to the other person after a ride is approved.</div>
   </div>
@@ -1506,11 +1504,9 @@ function sentMessage(text){
 async function savePhone(){
   try{
     const emailVal=($('#email').value||'').trim().toLowerCase();
-    const currentPassword=$('#profile_password')?.value||'';
-    await api('/profile',{method:'POST',body:JSON.stringify({phone:$('#phone').value,email:emailVal,current_password:currentPassword})});
+    await api('/profile',{method:'POST',body:JSON.stringify({phone:$('#phone').value,email:emailVal})});
     me.phone=$('#phone').value;
     if(emailVal)me.email=emailVal;
-    if($('#profile_password'))$('#profile_password').value='';
     toast('Contact details saved.');
   }catch(e){
     toast(e.message);

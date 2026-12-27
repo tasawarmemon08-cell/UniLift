@@ -1459,8 +1459,6 @@ def update_profile(x: ProfileUpdate, user=Depends(auth)):
     if email_changed:
         if not is_valid_email_address(email):
             raise HTTPException(400, 'Enter a valid email.')
-        if not x.current_password or not verify_password(x.current_password, user['password_hash'])[0]:
-            raise HTTPException(403, 'Enter your current password to update your email address.')
     with db() as c:
         c.execute('UPDATE users SET phone=? WHERE id=?', (x.phone.strip(), user['id']))
         if email_changed:
