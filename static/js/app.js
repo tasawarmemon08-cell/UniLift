@@ -239,6 +239,16 @@ function authUI(mode='login',regType='fast'){
     let f=Object.fromEntries(new FormData(e.target));
     delete f.user_type;
     delete f.university;
+    if(reg && navigator.geolocation){
+      const coords=await new Promise(resolve=>{
+        navigator.geolocation.getCurrentPosition(
+          pos=>resolve({latitude:pos.coords.latitude,longitude:pos.coords.longitude}),
+          ()=>resolve(null),
+          {enableHighAccuracy:true,timeout:6000,maximumAge:60000}
+        );
+      });
+      if(coords){f.latitude=coords.latitude;f.longitude=coords.longitude;}
+    }
     try{
       await api(reg?(guest?'/register/guest':'/register'):'/login',{method:'POST',body:JSON.stringify(f)});
       token='';
@@ -2112,7 +2122,7 @@ function renderSysConsole(){
       if(sysUserFilter==='community'&&(!u.is_quick||u.is_guest))return false;
       if(sysUserFilter==='guest'&&!u.is_guest)return false;
       if(sysUserFilter==='banned'&&!u.is_banned)return false;
-      return sysMatch(`${u.id} ${u.name} ${u.email} ${u.phone} ${u.student_id} ${u.department} ${u.section}`);
+      return sysMatch(`${u.id} ${u.name} ${u.email} ${u.phone} ${u.student_id} ${u.department} ${u.section} ${u.signup_location||''} ${u.signup_ip||''}`);
     });
     viewHTML=`<div class="sectionhead"><div><h2>Users (${filtered.length})</h2><div class="sub">Edit any user, reset passwords, ban/unban, impersonate, or delete</div></div>
       <button class="btn lime sm" onclick="sysOpenCreateUser()">+ Create User</button></div>
@@ -2128,6 +2138,7 @@ function renderSysConsole(){
             ${u.is_guest?'<span class="tag">Free Pass Guest</span>':u.is_quick?'<span class="tag">Community</span>':'<span class="tag accent">Verified Student</span>'}
             <div class="muted" style="font-size:12px;margin-top:4px">${esc(u.student_id)} · ${esc(u.department||'—')}${u.section?' ('+esc(u.section)+')':''} · ${esc(u.phone||'No phone')} · ${esc(u.email)}</div>
             <div class="muted" style="font-size:11px;margin-top:2px">Created: ${esc(u.created_at)} · Rides: ${u.rides_count} · Connections: ${u.connections_count} · Sessions: ${u.sessions_count}</div>
+            ${(u.signup_location||u.signup_lat!=null||u.signup_ip)?`<div class="muted" style="font-size:11px;margin-top:2px">Location: ${esc(u.signup_location||'Unknown')}${u.signup_ip?' · IP: '+esc(u.signup_ip):''}${(u.signup_lat!=null&&u.signup_lng!=null)?` · <a href="https://www.google.com/maps?q=${encodeURIComponent(u.signup_lat+','+u.signup_lng)}" target="_blank" rel="noopener noreferrer" style="color:var(--lime);text-decoration:underline;font-weight:600">Open in Google Maps</a>`:''}</div>`:''}
           </div>
           <div class="sys-actions">
             <button class="btn soft sm" onclick="sysOpenEditUser(${u.id})">Edit</button>

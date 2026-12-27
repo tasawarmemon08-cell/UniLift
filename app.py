@@ -212,7 +212,7 @@ async def security_middleware(request: Request, call_next):
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
     response.headers.setdefault('X-Frame-Options', 'DENY')
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
-    response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)')
     response.headers.setdefault(
         'Content-Security-Policy',
         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
@@ -372,6 +372,14 @@ def init():
             c.execute("ALTER TABLE users ADD COLUMN section TEXT DEFAULT ''")
         if 'is_banned' not in ucols:
             c.execute('ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0')
+        if 'signup_location' not in ucols:
+            c.execute("ALTER TABLE users ADD COLUMN signup_location TEXT DEFAULT ''")
+        if 'signup_ip' not in ucols:
+            c.execute("ALTER TABLE users ADD COLUMN signup_ip TEXT DEFAULT ''")
+        if 'signup_lat' not in ucols:
+            c.execute('ALTER TABLE users ADD COLUMN signup_lat REAL DEFAULT NULL')
+        if 'signup_lng' not in ucols:
+            c.execute('ALTER TABLE users ADD COLUMN signup_lng REAL DEFAULT NULL')
         qcols = {r['name'] for r in c.execute('PRAGMA table_info(requests)')}
         if 'sender_id' not in qcols:
             c.execute('DROP TABLE IF EXISTS connections')
@@ -997,6 +1005,8 @@ class Register(BaseModel):
     phone: str = Field(min_length=7, max_length=30)
     department: str = Field(min_length=2, max_length=80)
     section: str = Field(default='', max_length=20)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
 class QuickRegister(BaseModel):
@@ -1005,6 +1015,8 @@ class QuickRegister(BaseModel):
     phone: str = Field(min_length=7, max_length=30)
     university: str = Field(default='', max_length=120)
     email: str = Field(default='', max_length=200)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
 class UpgradeAccount(BaseModel):
@@ -1201,9 +1213,31 @@ def guest_leave(token: Optional[str] = Query(default=None), authorization: Optio
 _DUP_ACCOUNT_MSG = 'An account with one or more of these details already exists. Log in or use different details.'
 
 
+def request_location_info(request: Request, lat=None, lng=None):
+    from urllib.parse import unquote
+    ip = client_ip(request)
+    city = unquote((request.headers.get('x-vercel-ip-city') or '').strip())
+    region = unquote((request.headers.get('x-vercel-ip-country-region') or '').strip())
+    country = unquote((request.headers.get('x-vercel-ip-country') or '').strip())
+    parts = [p for p in (city, region, country) if p]
+    location = ', '.join(parts) if parts else ('Unknown' if not ip else f'IP: {ip}')
+    if lat is None or lng is None:
+        vlat = (request.headers.get('x-vercel-ip-latitude') or '').strip()
+        vlng = (request.headers.get('x-vercel-ip-longitude') or '').strip()
+        try:
+            if vlat and vlng:
+                lat, lng = float(vlat), float(vlng)
+        except ValueError:
+            lat, lng = None, None
+    elif not parts:
+        location = f'GPS ({lat:.5f}, {lng:.5f})'
+    return location, ip, lat, lng
+
+
 @app.post('/api/register')
 def register(x: Register, request: Request, response: Response):
     enforce_rate_limit('register-ip', client_ip(request), 6, 900, 900)
+    signup_loc, signup_ip, signup_lat, signup_lng = request_location_info(request, x.latitude, x.longitude)
     email = x.email.strip().lower()
     if not is_valid_email_address(email):
         raise HTTPException(400, 'Enter a valid email.')
@@ -1227,8 +1261,8 @@ def register(x: Register, request: Request, response: Response):
             raise HTTPException(409, _DUP_ACCOUNT_MSG)
         try:
             cur = c.execute(
-                'INSERT INTO users(name,email,password_hash,student_id,phone,department,section,created_at) VALUES(?,?,?,?,?,?,?,?)',
-                (x.name.strip(), email, hashpw(x.password), sid, x.phone.strip(), x.department.strip(), section, stamp()),
+                'INSERT INTO users(name,email,password_hash,student_id,phone,department,section,created_at,signup_location,signup_ip,signup_lat,signup_lng) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                (x.name.strip(), email, hashpw(x.password), sid, x.phone.strip(), x.department.strip(), section, stamp(), signup_loc, signup_ip, signup_lat, signup_lng),
             )
             uid = cur.lastrowid
         except sqlite3.IntegrityError:
@@ -1257,6 +1291,7 @@ def register(x: Register, request: Request, response: Response):
 @app.post('/api/register/quick')
 def register_quick(x: QuickRegister, request: Request, response: Response):
     enforce_rate_limit('register-ip', client_ip(request), 6, 900, 900)
+    signup_loc, signup_ip, signup_lat, signup_lng = request_location_info(request, x.latitude, x.longitude)
     digits = re.sub(r'\D', '', x.phone)
     if not (digits.startswith('92') and len(digits) == 12 or digits.startswith('0') and len(digits) == 11):
         raise HTTPException(400, 'Enter a valid Pakistan phone number (03XXXXXXXXX or +923XXXXXXXXX).')
@@ -1271,8 +1306,8 @@ def register_quick(x: QuickRegister, request: Request, response: Response):
         if c.execute('SELECT 1 FROM users WHERE lower(email)=?', (email,)).fetchone():
             raise HTTPException(409, _DUP_ACCOUNT_MSG)
         try:
-            cur = c.execute('INSERT INTO users(name,email,password_hash,student_id,phone,department,created_at,permanent_match_opt_in,is_guest,is_quick) VALUES(?,?,?,?,?,?,?,?,0,1)',
-                (x.name.strip(), email, hashpw(x.password), sid, x.phone.strip(), (x.university.strip() or 'General User'), stamp(), 0))
+            cur = c.execute('INSERT INTO users(name,email,password_hash,student_id,phone,department,created_at,permanent_match_opt_in,is_guest,is_quick,signup_location,signup_ip,signup_lat,signup_lng) VALUES(?,?,?,?,?,?,?,?,0,1,?,?,?,?)',
+                (x.name.strip(), email, hashpw(x.password), sid, x.phone.strip(), (x.university.strip() or 'General User'), stamp(), 0, signup_loc, signup_ip, signup_lat, signup_lng))
             uid = cur.lastrowid
         except sqlite3.IntegrityError:
             raise HTTPException(409, _DUP_ACCOUNT_MSG)
@@ -2624,6 +2659,9 @@ def sys_overview(_=Depends(require_owner)):
             'COALESCE(u.permanent_match_opt_in,1) AS permanent_match_opt_in,'
             'COALESCE(u.is_guest,0) AS is_guest,COALESCE(u.is_quick,0) AS is_quick,'
             'COALESCE(u.is_banned,0) AS is_banned,'
+            "COALESCE(u.signup_location,'') AS signup_location,"
+            "COALESCE(u.signup_ip,'') AS signup_ip,"
+            'u.signup_lat,u.signup_lng,'
             '(SELECT COUNT(*) FROM rides r WHERE r.owner_id=u.id) AS rides_count,'
             '(SELECT COUNT(*) FROM connections cn WHERE (cn.owner_id=u.id OR cn.student_id=u.id) AND cn.active=1) AS connections_count,'
             '(SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id) AS sessions_count '
