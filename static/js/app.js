@@ -2591,6 +2591,16 @@ function removeMaintenanceOverlay(){
 
 // Silent background sync: new requests/rides appear on their own, but the screen is only repainted when the data
 // actually changed, never while you are typing, and your place on the page (tab, search, scroll) is kept.
+// Basic casual-inspection deterrent (real security is enforced on the backend).
+document.addEventListener('contextmenu',e=>{
+  if(!['INPUT','TEXTAREA'].includes(e.target.tagName))e.preventDefault();
+});
+document.addEventListener('keydown',e=>{
+  const k=e.key;
+  if(k==='F12'){e.preventDefault();return;}
+  if((e.ctrlKey||e.metaKey)&&e.shiftKey&&(k==='I'||k==='i'||k==='J'||k==='j'||k==='C'||k==='c')){e.preventDefault();return;}
+  if((e.ctrlKey||e.metaKey)&&(k==='U'||k==='u')){e.preventDefault();return;}
+});
 setInterval(()=>refresh(false,true),5000);
 // Live maintenance watcher: immediately shuts down or restores all open tabs without requiring a refresh.
 async function checkMaintenanceLive(){
