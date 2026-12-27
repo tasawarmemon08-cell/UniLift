@@ -187,6 +187,17 @@ async def security_middleware(request: Request, call_next):
         if not cookie_token or not header_token or not secrets.compare_digest(cookie_token, header_token):
             return JSONResponse({'detail': 'CSRF validation failed.'}, status_code=403)
 
+    if (
+        request.url.path.startswith('/api/')
+        and not request.url.path.startswith('/api/_sys/')
+        and request.url.path not in {'/api/public/notice', '/api/logout', '/api/login'}
+        and not request.cookies.get(OWNER_COOKIE)
+    ):
+        with db() as _mc:
+            _maint = get_maintenance_mode(_mc)
+        if _maint.get('enabled'):
+            return JSONResponse({'detail': _maint['message'], 'maintenance': True}, status_code=503)
+
     response = await call_next(request)
     # Ensure active cookie sessions always have a matching CSRF cookie (e.g. after logging out
     # of a user/Free Pass session while keeping an active Owner session).
@@ -1584,6 +1595,7 @@ def public_notice():
     with db() as c:
         data = get_site_banner(c)
         data['free_pass'] = get_free_pass(c)
+        data['maintenance'] = get_maintenance_mode(c)
         return data
 
 
