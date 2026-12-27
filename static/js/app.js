@@ -285,8 +285,11 @@ async function boot(){
     localStorage.removeItem('uni_token');
     publicNotice=await api('/public/notice').catch(()=>null);
     if(publicNotice&&publicNotice.maintenance&&publicNotice.maintenance.enabled&&!sysMode){
-      showMaintenanceOverlay(publicNotice.maintenance.message);
-      return;
+      const isOwnerActive=await api('/_sys/status').then(()=>true).catch(()=>false);
+      if(!isOwnerActive){
+        showMaintenanceOverlay(publicNotice.maintenance.message);
+        return;
+      }
     }
     removeMaintenanceOverlay();
     authUI();
@@ -2548,6 +2551,16 @@ async function sysClearRateLimits(){try{await api('/_sys/rate-limits',{method:'D
 async function sysToggleMaintenance(enable){try{await api('/_sys/maintenance',{method:'POST',body:JSON.stringify({enabled:!!enable})});toast(enable?'Maintenance mode enabled.':'Maintenance mode disabled.');await loadSysOverview();}catch(e){toast(e.message);}}
 async function sysForceLogoutAll(){if(!confirm('Expire ALL active user sessions immediately?'))return;try{const r=await api('/_sys/sessions/logout-all',{method:'POST'});toast(`Logged out ${r.cleared||0} session(s).`);await loadSysOverview();}catch(e){toast(e.message);}}
 async function sysToggleVerifyDriver(uid,verified){try{await api(`/_sys/users/${uid}/verify-driver`,{method:'POST',body:JSON.stringify({verified:!!verified})});toast(verified?'Driver verified.':'Verification removed.');await loadSysOverview();}catch(e){toast(e.message);}}
+let _maintTapTimes=[];
+function handleMaintTap(){
+  const now=Date.now();
+  _maintTapTimes=_maintTapTimes.filter(t=>now-t<1500);
+  _maintTapTimes.push(now);
+  if(_maintTapTimes.length>=3){
+    _maintTapTimes=[];
+    if(typeof openSysUnlock==='function')openSysUnlock();
+  }
+}
 function showMaintenanceOverlay(msg){
   let el=document.getElementById('maintOverlay');
   if(!el){
@@ -2556,8 +2569,14 @@ function showMaintenanceOverlay(msg){
     el.style.cssText='position:fixed;inset:0;z-index:8500;background:#0a0a0c;color:#f5f5f5;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center';
     document.body.appendChild(el);
   }
-  el.innerHTML=`<div style="max-width:440px"><div style="font-size:40px;margin-bottom:12px">🛠️</div><h1 style="margin:0 0 10px;font-size:26px">Under Maintenance</h1><p style="color:#a1a1aa;line-height:1.6;margin:0">${esc(msg||'UniLift is under quick maintenance. Please check back shortly.')}</p></div>`;
+  el.innerHTML=`<div style="max-width:440px"><div style="font-size:40px;margin-bottom:12px">🛠️</div><h1 id="maintTitle" style="margin:0 0 10px;font-size:26px;cursor:default;user-select:none" onclick="handleMaintTap()">Under Maintenance</h1><p style="color:#a1a1aa;line-height:1.6;margin:0">${esc(msg||'UniLift is under quick maintenance. Please check back shortly.')}</p></div>`;
 }
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey&&e.shiftKey&&(e.key==='0'||e.key===')')){
+    e.preventDefault();
+    if(typeof openSysUnlock==='function')openSysUnlock();
+  }
+});
 function removeMaintenanceOverlay(){
   const el=document.getElementById('maintOverlay');
   if(el)el.remove();
