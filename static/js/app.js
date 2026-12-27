@@ -2144,7 +2144,7 @@ function renderSysConsole(){
       </div>
       <input class="sys-search" placeholder="Search users by name, email, phone, roll no, dept…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
       +(filtered.length?filtered.map(u=>`<div class="sys-card">
-        <div class="row between" style="flex-wrap:wrap;gap:8px">
+        <div style="display:flex;flex-direction:column;gap:10px">
           <div>
             <b>#${u.id} · ${esc(u.name)}</b>
             ${u.is_banned?'<span class="tag" style="background:var(--red-soft);color:var(--red)">BANNED</span>':''}
@@ -2154,7 +2154,7 @@ function renderSysConsole(){
             <div class="muted" style="font-size:11px;margin-top:2px">Created: ${esc(u.created_at)} · Rides: ${u.rides_count} · Connections: ${u.connections_count} · Sessions: ${u.sessions_count}</div>
             ${(u.signup_location||u.signup_lat!=null||u.signup_ip)?`<div class="muted" style="font-size:11px;margin-top:2px">Location: ${esc(u.signup_location||'Unknown')}${u.signup_ip?' · IP: '+esc(u.signup_ip):''}${(u.signup_lat!=null&&u.signup_lng!=null)?` · <a href="https://www.google.com/maps?q=${encodeURIComponent(u.signup_lat+','+u.signup_lng)}" target="_blank" rel="noopener noreferrer" style="color:var(--lime);text-decoration:underline;font-weight:600">Open in Google Maps</a>`:''}</div>`:''}
           </div>
-          <div class="sys-actions">
+          <div class="sys-actions" style="display:flex;flex-wrap:wrap;gap:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,.07)">
             <button class="btn soft sm" onclick="sysOpenEditUser(${u.id})">Edit</button>
             <button class="btn soft sm" onclick="sysToggleBan(${u.id},${u.is_banned?0:1})">${u.is_banned?'Unban':'Ban'}</button>
             <button class="btn soft sm" onclick="sysToggleVerifyDriver(${u.id},${u.is_verified_driver?0:1})">${u.is_verified_driver?'Unverify Driver':'Verify Driver'}</button>
