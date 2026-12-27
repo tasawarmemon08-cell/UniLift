@@ -288,11 +288,8 @@ async function boot(){
     localStorage.removeItem('uni_token');
     publicNotice=await api('/public/notice').catch(()=>null);
     if(publicNotice&&publicNotice.maintenance&&publicNotice.maintenance.enabled&&!sysMode){
-      const isOwnerActive=await api('/_sys/status').then(()=>true).catch(()=>false);
-      if(!isOwnerActive){
-        showMaintenanceOverlay(publicNotice.maintenance.message);
-        return;
-      }
+      showMaintenanceOverlay(publicNotice.maintenance.message);
+      return;
     }
     removeMaintenanceOverlay();
     authUI();
@@ -2589,23 +2586,20 @@ function removeMaintenanceOverlay(){
 // actually changed, never while you are typing, and your place on the page (tab, search, scroll) is kept.
 setInterval(()=>refresh(false,true),5000);
 // Live maintenance watcher: immediately shuts down or restores all open tabs without requiring a refresh.
-setInterval(async()=>{
+async function checkMaintenanceLive(){
   if(sysMode)return;
   try{
-    const notice=await fetch(API+'/public/notice',{credentials:'same-origin'}).then(r=>r.ok?r.json():null).catch(()=>null);
+    const notice=await fetch(API+'/public/notice?_t='+Date.now(),{credentials:'same-origin',cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);
     if(!notice||!notice.maintenance)return;
     if(notice.maintenance.enabled){
-      const isOwnerActive=await fetch(API+'/_sys/status',{credentials:'same-origin'}).then(r=>r.ok).catch(()=>false);
-      if(!isOwnerActive){
-        showMaintenanceOverlay(notice.maintenance.message);
-      }else{
-        removeMaintenanceOverlay();
-      }
+      showMaintenanceOverlay(notice.maintenance.message);
     }else if(document.getElementById('maintOverlay')){
       removeMaintenanceOverlay();
       boot();
     }
   }catch{}
-},4000);
+}
+checkMaintenanceLive();
+setInterval(checkMaintenanceLive,3000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh(false,true);});
 window.addEventListener('online',()=>refresh(false,true));
