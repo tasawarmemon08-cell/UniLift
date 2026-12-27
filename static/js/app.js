@@ -2034,6 +2034,7 @@ async function openSysGate(){
 
 async function openSysConsole(){
   sysMode=true;
+  if(typeof removeMaintenanceOverlay==='function')removeMaintenanceOverlay();
   if(!sysTab)sysTab='overview';
   $('#app').innerHTML=`<header class="top"><div class="brand">${brandLogoHTML()}<div>UniLift<small>OWNER PORTAL</small></div></div></header><main class="shell"><div class="panel"><div class="muted">Loading Owner Portal…</div></div></main>`;
   await loadSysOverview();
@@ -2043,6 +2044,7 @@ function closeSysConsole(){
   sysMode=false;
   renderedPage='';
   if(me){render();}else{authUI();}
+  if(typeof checkMaintenanceLive==='function')checkMaintenanceLive();
 }
 
 async function lockSysConsole(){
@@ -2052,6 +2054,7 @@ async function lockSysConsole(){
   renderedPage='';
   toast('Owner Portal locked.');
   if(me){render();}else{authUI();}
+  if(typeof checkMaintenanceLive==='function')checkMaintenanceLive();
 }
 
 async function loadSysOverview(){
