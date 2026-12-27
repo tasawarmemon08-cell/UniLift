@@ -159,9 +159,11 @@ async def security_middleware(request: Request, call_next):
         '/api/register',
         '/api/register/guest',
         '/api/register/quick',
+        '/api/logout',
         '/api/password/forgot',
         '/api/password/reset',
         '/api/_sys/unlock',
+        '/api/_sys/lock',
     }
     if (
         request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}
@@ -172,20 +174,41 @@ async def security_middleware(request: Request, call_next):
     ):
         cookie_token = request.cookies.get(CSRF_COOKIE, '')
         header_token = request.headers.get('x-csrf-token', '')
-        request_origin = request.headers.get('origin')
+        request_origin = (request.headers.get('origin') or '').strip().rstrip('/')
+        req_proto = (request.headers.get('x-forwarded-proto') or request.url.scheme).split(',')[0].strip()
+        req_host = (request.headers.get('x-forwarded-host') or request.headers.get('host') or '').split(',')[0].strip()
         same_origin = bool(
             request_origin
-            and request_origin.rstrip('/') == f"{request.url.scheme}://{request.headers.get('host', '')}".rstrip('/')
+            and req_host
+            and request_origin == f'{req_proto}://{req_host}'
         )
-        if (
-            not cookie_token
-            or not header_token
-            or not secrets.compare_digest(cookie_token, header_token)
-            or (request_origin and request_origin not in ALLOWED_ORIGINS and not same_origin)
-        ):
+        if request_origin and request_origin not in ALLOWED_ORIGINS and not same_origin:
+            return JSONResponse({'detail': 'CSRF validation failed.'}, status_code=403)
+        if not cookie_token or not header_token or not secrets.compare_digest(cookie_token, header_token):
             return JSONResponse({'detail': 'CSRF validation failed.'}, status_code=403)
 
     response = await call_next(request)
+    # Ensure active cookie sessions always have a matching CSRF cookie (e.g. after logging out
+    # of a user/Free Pass session while keeping an active Owner session).
+    has_set_csrf = any(
+        k.lower() == b'set-cookie' and v.startswith(f'{CSRF_COOKIE}='.encode())
+        for k, v in response.raw_headers
+    )
+    if (
+        has_cookie_auth
+        and not request.cookies.get(CSRF_COOKIE)
+        and not has_set_csrf
+        and request.url.path not in {'/api/logout', '/api/_sys/lock'}
+    ):
+        response.set_cookie(
+            CSRF_COOKIE,
+            secrets.token_urlsafe(32),
+            max_age=SESSION_TTL_SECONDS,
+            httponly=False,
+            secure=PRODUCTION,
+            samesite='lax',
+            path='/',
+        )
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
     response.headers.setdefault('X-Frame-Options', 'DENY')
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
@@ -436,9 +459,10 @@ def set_session_cookies(response, token):
     )
 
 
-def clear_session_cookies(response):
+def clear_session_cookies(response, keep_csrf=False):
     response.delete_cookie(SESSION_COOKIE, path='/', secure=PRODUCTION, httponly=True, samesite='lax')
-    response.delete_cookie(CSRF_COOKIE, path='/', secure=PRODUCTION, samesite='lax')
+    if not keep_csrf:
+        response.delete_cookie(CSRF_COOKIE, path='/', secure=PRODUCTION, samesite='lax')
 
 
 def owner_password():
@@ -1451,7 +1475,7 @@ def logout(
             delete_guest_user(c, user['id'])
         else:
             c.execute('DELETE FROM sessions WHERE token=?', (token,))
-    clear_session_cookies(response)
+    clear_session_cookies(response, keep_csrf=bool(request.cookies.get(OWNER_COOKIE)))
     return {'ok': True}
 
 
@@ -1534,7 +1558,7 @@ def delete_own_account(x: DeleteAccountBody, request: Request, response: Respons
         raise HTTPException(403, 'Incorrect password. Your account was not deleted.')
     with db() as c:
         purge_user_records(c, user['id'], only_guest=False)
-    clear_session_cookies(response)
+    clear_session_cookies(response, keep_csrf=bool(request.cookies.get(OWNER_COOKIE)))
     security_log.info('User id=%s permanently deleted their own account from %s.', user['id'], client_ip(request))
     return {'ok': True, 'message': 'Your account and all associated data have been permanently deleted.'}
 
