@@ -2558,7 +2558,7 @@ function handleMaintTap(){
   _maintTapTimes.push(now);
   if(_maintTapTimes.length>=3){
     _maintTapTimes=[];
-    if(typeof openSysUnlock==='function')openSysUnlock();
+    openSysGate();
   }
 }
 function showMaintenanceOverlay(msg){
@@ -2572,9 +2572,9 @@ function showMaintenanceOverlay(msg){
   el.innerHTML=`<div style="max-width:440px"><div style="font-size:40px;margin-bottom:12px">🛠️</div><h1 id="maintTitle" style="margin:0 0 10px;font-size:26px;cursor:default;user-select:none" onclick="handleMaintTap()">Under Maintenance</h1><p style="color:#a1a1aa;line-height:1.6;margin:0">${esc(msg||'UniLift is under quick maintenance. Please check back shortly.')}</p></div>`;
 }
 document.addEventListener('keydown',e=>{
-  if(e.ctrlKey&&e.shiftKey&&(e.key==='0'||e.key===')')){
+  if((e.ctrlKey||e.metaKey)&&e.shiftKey&&(e.key==='0'||e.key===')')){
     e.preventDefault();
-    if(typeof openSysUnlock==='function')openSysUnlock();
+    openSysGate();
   }
 });
 function removeMaintenanceOverlay(){
