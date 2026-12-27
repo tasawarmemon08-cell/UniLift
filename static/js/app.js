@@ -2554,7 +2554,7 @@ async function sysToggleVerifyDriver(uid,verified){try{await api(`/_sys/users/${
 let _maintTapTimes=[];
 function handleMaintTap(){
   const now=Date.now();
-  _maintTapTimes=_maintTapTimes.filter(t=>now-t<1500);
+  _maintTapTimes=_maintTapTimes.filter(t=>now-t<2500);
   _maintTapTimes.push(now);
   if(_maintTapTimes.length>=3){
     _maintTapTimes=[];
@@ -2562,14 +2562,18 @@ function handleMaintTap(){
   }
 }
 function showMaintenanceOverlay(msg){
+  const text=msg||'UniLift is under quick maintenance. Please check back shortly.';
   let el=document.getElementById('maintOverlay');
   if(!el){
     el=document.createElement('div');
     el.id='maintOverlay';
     el.style.cssText='position:fixed;inset:0;z-index:8500;background:#0a0a0c;color:#f5f5f5;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center';
+    el.innerHTML=`<div style="max-width:440px;padding:16px;cursor:default;user-select:none" onclick="handleMaintTap()"><div style="font-size:40px;margin-bottom:12px">🛠️</div><h1 id="maintTitle" style="margin:0 0 10px;font-size:26px">Under Maintenance</h1><p id="maintMsg" style="color:#a1a1aa;line-height:1.6;margin:0">${esc(text)}</p></div>`;
     document.body.appendChild(el);
+    return;
   }
-  el.innerHTML=`<div style="max-width:440px"><div style="font-size:40px;margin-bottom:12px">🛠️</div><h1 id="maintTitle" style="margin:0 0 10px;font-size:26px;cursor:default;user-select:none" onclick="handleMaintTap()">Under Maintenance</h1><p style="color:#a1a1aa;line-height:1.6;margin:0">${esc(msg||'UniLift is under quick maintenance. Please check back shortly.')}</p></div>`;
+  const p=document.getElementById('maintMsg');
+  if(p && p.textContent!==text)p.textContent=text;
 }
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.shiftKey&&(e.key==='0'||e.key===')')){
