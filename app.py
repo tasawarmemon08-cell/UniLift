@@ -157,7 +157,7 @@ async def security_middleware(request: Request, call_next):
         and has_cookie_auth
         and not request.headers.get('authorization', '').startswith('Bearer ')
         and not request.url.path.startswith('/email/request/')
-        and request.url.path != '/api/session/exchange'
+        and request.url.path not in {'/api/session/exchange', '/api/free-pass/enter'}
     ):
         cookie_token = request.cookies.get(CSRF_COOKIE, '')
         header_token = request.headers.get('x-csrf-token', '')
