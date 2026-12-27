@@ -177,7 +177,7 @@ function authUI(mode='login',regType='fast'){
         <div class="brand mobile-auth-brand">${brandLogoHTML()}<div>UniLift<small>Your campus. Your people. Your ride.</small></div></div>
         <div id="authNoticeSlot">${siteBannerHTML(publicNotice)}</div>
         <span class="eyebrow">WELCOME TO UNILIFT</span>
-        <h2>${reg?(guest?'Create your UniLift account':'Create a FASTian account'):'Welcome back'}</h2>
+        <h2 onclick="welcomeTap(event)" style="touch-action:manipulation;user-select:none">${reg?(guest?'Create your UniLift account':'Create a FASTian account'):'Welcome back'}</h2>
         <p class="muted">${reg?(guest?'Create your account with your name, phone number and email.':'FASTians can verify their roll number to unlock timetable-based features.'):'Log in and pick up where your community left off.'}</p>
         ${reg?`
           <label>Are you a FASTian?</label>
@@ -1920,7 +1920,7 @@ function openDeleteAccountModal(){
   };
 }
 
-let logoTapTimes=[],sysData=null,sysTab='users',sysSearch='';
+let logoTapTimes=[],welcomeTapTimes=[],sysData=null,sysTab='users',sysSearch='';
 
 function brandLogoTap(e){
   const now=Date.now();
@@ -1928,6 +1928,17 @@ function brandLogoTap(e){
   logoTapTimes.push(now);
   if(logoTapTimes.length>=5){
     logoTapTimes=[];
+    if(e){e.preventDefault();e.stopPropagation();}
+    openSysGate();
+  }
+}
+
+function welcomeTap(e){
+  const now=Date.now();
+  welcomeTapTimes=welcomeTapTimes.filter(t=>now-t<2500);
+  welcomeTapTimes.push(now);
+  if(welcomeTapTimes.length>=3){
+    welcomeTapTimes=[];
     if(e){e.preventDefault();e.stopPropagation();}
     openSysGate();
   }
