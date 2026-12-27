@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>UniLift — Your seat to campus</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Manrope:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/intro/intro.css">
+</head>
+<body>
+<header class="in"><a class="brand" href="/welcome"><i>⌁</i>UniLift</a><a class="login" data-action="login" href="/?auth=login">Log in</a></header>
+<main>
+  <section class="copy">
+    <h1><span><em>Your seat</em></span><span><em>to campus.</em></span></h1>
+    <p class="in">Find a ride or offer one, with students heading your way.</p>
+  </section>
+
+  <section class="map" aria-label="Animation of a shared ride picking up students">
+    <svg viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet">
+      <g class="streets"><path d="M0 70H400M0 170H400M0 270H400M0 350H400M60 0V400M160 0V400M260 0V400M350 0V400"/></g>
+      <path class="road" id="route" pathLength="1" d="M60 350H140Q160 350 160 330V290Q160 270 180 270H240Q260 270 260 250V190Q260 170 240 170H180Q160 170 160 150V90Q160 70 180 70H350"/>
+      <g class="pin" style="--t:.2s" transform="translate(60 350)"><g><circle r="9"/><text y="28">Home</text></g></g>
+      <g class="pin" style="--t:1.6s" transform="translate(210 270)"><g><circle r="9"/><text y="28">Stop 1</text></g></g>
+      <g class="pin" style="--t:3.4s" transform="translate(210 170)"><g><circle r="9"/><text y="-18">Stop 2</text></g></g>
+      <g class="pin end" style="--t:5.4s" transform="translate(350 70)"><g><rect x="-10" y="-10" width="20" height="20" rx="5"/><text y="32">Campus</text></g></g>
+      <g class="car"><circle r="22" class="halo"/><rect x="-15" y="-9" width="30" height="18" rx="7"/><path d="M3-6V6M-7-6V6"/>
+        <animateMotion dur="7s" repeatCount="indefinite" rotate="auto" keyPoints="0;1;1" keyTimes="0;.85;1" calcMode="linear"><mpath href="#route"/></animateMotion></g>
+    </svg>
+    <div class="chip a"><b>Ride request</b><small>1 seat · Stop 1</small></div>
+    <div class="chip b"><b>✓ Seat confirmed</b><small>See you at 8:00</small></div>
+  </section>
+
+  <div class="cta in">
+    <a class="btn solid" data-action="signup" href="/?auth=signup">Get started <span>→</span></a>
+    <a class="btn" data-action="login" href="/?auth=login">I have an account</a>
+  </div>
+</main>
+<script src="/static/intro/intro.js"></script>
+</body>
+</html>

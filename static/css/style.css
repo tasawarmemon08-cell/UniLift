@@ -2006,3 +2006,44 @@ body:not([data-page="home"]) .layout {
   width: 100%;
   margin: 10px 0 12px;
 }
+
+/* Intro-matched Auth Cards & Smooth Home Entry Animation */
+.authwrap {
+  background: radial-gradient(circle at 80% 0, rgba(36, 66, 122, 0.4), transparent 45%), #060912;
+}
+.authart {
+  background: radial-gradient(circle at 70% 20%, #16284d, #0a1020 75%) !important;
+  border-right: 1px solid #223052;
+}
+.authart .tag {
+  border-color: #223052;
+  background: rgba(17, 26, 48, 0.8);
+  color: #94a3c3;
+}
+.authbox {
+  background: linear-gradient(180deg, rgba(17, 26, 48, 0.72), rgba(10, 16, 32, 0.92)) !important;
+  border: 1px solid #223052 !important;
+  border-radius: 28px !important;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  animation: authCardIn 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.authbox .btn.lime {
+  background: #72a7ff !important;
+  border-color: #72a7ff !important;
+  color: #060b16 !important;
+  font-weight: 800;
+}
+.authbox .btn.lime:hover {
+  filter: brightness(1.06);
+}
+@keyframes authCardIn {
+  from { opacity: 0; transform: translateY(16px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.home-enter-anim {
+  animation: homeEnter 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes homeEnter {
+  from { opacity: 0; transform: translateY(18px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}

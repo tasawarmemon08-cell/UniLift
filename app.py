@@ -1196,6 +1196,11 @@ def home():
     return FileResponse(os.path.join(BASE, 'static', 'index.html'))
 
 
+@app.get('/welcome')
+def welcome_intro():
+    return FileResponse(os.path.join(BASE, 'static', 'intro', 'intro.html'))
+
+
 @app.get('/favicon.ico', include_in_schema=False)
 def favicon():
     return FileResponse(os.path.join(BASE, 'static', 'favicon.ico'), media_type='image/x-icon')

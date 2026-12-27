@@ -256,6 +256,8 @@ function authUI(mode='login',regType='fast'){
       await api(reg?(guest?'/register/guest':'/register'):'/login',{method:'POST',body:JSON.stringify(f)});
       token='';
       localStorage.removeItem('uni_token');
+      if(location.search)history.replaceState(null,'','/');
+      window._animateHome=true;
       page='home';
       await boot();
     }catch(err){
@@ -292,7 +294,12 @@ async function boot(){
       return;
     }
     removeMaintenanceOverlay();
-    authUI();
+    const authParam=new URLSearchParams(location.search).get('auth');
+    if(!authParam){
+      location.replace('/welcome');
+      return;
+    }
+    authUI(authParam==='signup'?'register':'login');
     return;
   }
   const full=!me.is_quick;
@@ -458,6 +465,13 @@ function render(){
   if(!me){
     authUI();
     return;
+  }
+  if(window._animateHome){
+    window._animateHome=false;
+    const appEl=$('#app');
+    appEl.classList.remove('home-enter-anim');
+    void appEl.offsetWidth;
+    appEl.classList.add('home-enter-anim');
   }
   const saved=(renderedPage===page)?captureUI():null;
   $('#app').innerHTML=shell();
