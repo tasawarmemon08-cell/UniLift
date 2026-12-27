@@ -1276,7 +1276,7 @@ body:not([data-page="home"]) .layout {
   display: grid;
   place-items: center;
   padding: 20px;
-  z-index: 45;
+  z-index: 10000;
   backdrop-filter: blur(8px);
   animation: fadein 0.18s ease;
 }
@@ -1431,7 +1431,7 @@ body:not([data-page="home"]) .layout {
   padding: 13px 18px;
   border-radius: 14px;
   box-shadow: var(--shadow);
-  z-index: 60;
+  z-index: 10010;
   animation: rise 0.22s ease;
 }
 
@@ -1930,7 +1930,7 @@ body:not([data-page="home"]) .layout {
 .sys-overlay {
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  z-index: 9000;
   background: rgba(3, 6, 14, 0.88);
   backdrop-filter: blur(10px);
   display: flex;
