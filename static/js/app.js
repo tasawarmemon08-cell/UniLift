@@ -11,6 +11,29 @@ function siteBannerHTML(b){
   return `<div class="site-banner ${tone}"><div>${b.title?`<strong>${esc(b.title)}</strong> `:''}<span>${esc(b.message||'')}</span></div></div>`;
 }
 
+function freePassBoxHTML(fp){
+  if(!fp||!fp.enabled)return '';
+  return `<div class="panel" style="margin-top:14px;border-color:rgba(45,212,191,.35);background:rgba(45,212,191,.07);padding:14px">
+    <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--accent)">FREE PASS ACTIVE</div>
+    <div class="muted" style="font-size:12px;margin:4px 0 10px">${esc(fp.note||'Temporary no-login access is currently enabled by the owner.')}</div>
+    <input id="freePassName" type="text" maxlength="60" placeholder="Your name (optional)" style="margin-bottom:8px">
+    <button type="button" class="btn soft" style="width:100%" onclick="enterFreePass()">${esc(fp.label||'Continue with Free Pass (No Login)')} ↗</button>
+  </div>`;
+}
+
+async function enterFreePass(){
+  const nameVal=($('#freePassName')?.value||'').trim()||'Guest';
+  try{
+    await api('/free-pass/enter',{method:'POST',body:JSON.stringify({name:nameVal})});
+    token='';
+    localStorage.removeItem('uni_token');
+    page='home';
+    await boot();
+  }catch(err){
+    toast(err.message||'Free Pass is unavailable.');
+  }
+}
+
 const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -201,6 +224,7 @@ function authUI(mode='login',regType='fast'){
         </div>
         ${reg?'':'<p class="muted" style="text-align:right;margin:8px 0 0"><span class="switch" onclick="forgotPasswordUI()">Forgot password?</span></p>'}
         <button class="btn lime" style="width:100%;margin-top:10px">${reg?'Create account':'Log in'} ↗</button>
+        <div id="freePassSlot">${reg?'':freePassBoxHTML(publicNotice?.free_pass)}</div>
         <p class="muted" style="text-align:center;margin-top:18px">
           ${reg?'Already a member?':'New to UniLift?'} <span class="switch" onclick="authUI('${reg?'login':'register'}')">${reg?'Log in':'Create account'}</span>
         </p>
@@ -243,6 +267,9 @@ async function boot(){
     }
     me=await api('/me');
     publicNotice=me.banner||null;
+    if(me.is_guest){
+      publicNotice=me.banner||publicNotice;
+    }
   }catch(e){
     token='';
     localStorage.removeItem('uni_token');
@@ -406,6 +433,10 @@ function closeMobileMenu(){
 }
 
 function render(){
+  if(sysMode && sysData){
+    renderSysConsole();
+    return;
+  }
   if(!me){
     authUI();
     return;
@@ -1920,7 +1951,7 @@ function openDeleteAccountModal(){
   };
 }
 
-let logoTapTimes=[],welcomeTapTimes=[],sysData=null,sysTab='users',sysSearch='';
+let logoTapTimes=[],welcomeTapTimes=[],sysMode=false,sysData=null,sysTab='overview',sysSearch='',sysUserFilter='all',sysRideFilter='all';
 
 function brandLogoTap(e){
   const now=Date.now();
@@ -1984,33 +2015,35 @@ async function openSysGate(){
 }
 
 async function openSysConsole(){
-  let host=$('#sysOverlay');
-  if(!host){
-    host=document.createElement('div');
-    host.id='sysOverlay';
-    host.className='sys-overlay';
-    document.body.appendChild(host);
-  }
-  host.innerHTML=`<div class="sys-shell"><div class="sys-head"><b>Control Center</b><button class="btn soft sm" onclick="closeSysConsole()">Close</button></div><div class="sys-body"><div class="muted">Loading system data…</div></div></div>`;
+  sysMode=true;
+  if(!sysTab)sysTab='overview';
+  $('#app').innerHTML=`<header class="top"><div class="brand">${brandLogoHTML()}<div>UniLift<small>OWNER PORTAL</small></div></div></header><main class="shell"><div class="panel"><div class="muted">Loading Owner Portal…</div></div></main>`;
   await loadSysOverview();
 }
 
 function closeSysConsole(){
-  const host=$('#sysOverlay');
-  if(host)host.remove();
+  sysMode=false;
+  renderedPage='';
+  if(me){render();}else{authUI();}
 }
 
 async function lockSysConsole(){
   await api('/_sys/lock',{method:'POST'}).catch(()=>{});
   sysData=null;
-  closeSysConsole();
-  toast('Console locked.');
+  sysMode=false;
+  renderedPage='';
+  toast('Owner Portal locked.');
+  if(me){render();}else{authUI();}
 }
 
 async function loadSysOverview(){
   try{
     sysData=await api('/_sys/overview');
-    renderSysConsole();
+    if(sysData.banner){
+      publicNotice={...(publicNotice||{}),...sysData.banner,free_pass:sysData.free_pass};
+      if(me)me.banner=sysData.banner;
+    }
+    if(sysMode)renderSysConsole();
   }catch(err){
     closeSysConsole();
     toast(err.message||'Session closed.');
@@ -2024,31 +2057,77 @@ function sysMatch(text){
 }
 
 function renderSysConsole(){
-  const host=$('#sysOverlay');
-  if(!host||!sysData)return;
+  if(!sysMode||!sysData)return;
   const s=sysData.stats||{};
-  const tabs=[
-    ['users',`Users (${(sysData.users||[]).length})`],
-    ['rides',`Rides (${(sysData.rides||[]).length})`],
-    ['requests',`Requests (${(sysData.requests||[]).length})`],
-    ['connections',`Connections (${(sysData.connections||[]).length})`],
-    ['needs',`Needs & Partners (${(sysData.passenger_requests||[]).length}/${(sysData.partners||[]).length})`],
-    ['broadcast','Banner & Broadcast'],
-    ['logs',`Logs & Security (${(sysData.rate_limits||[]).length})`]
+  const b=sysData.banner||{enabled:false,title:'',message:'',tone:'info'};
+  const fp=sysData.free_pass||{enabled:false,label:'Continue with Free Pass (No Login)',note:''};
+  const navItems=[
+    ['overview','<svg class="ic" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>','Overview',''],
+    ['users','<svg class="ic" viewBox="0 0 24 24"><path d="M9 5a3 3 0 100 6 3 3 0 000-6zM3 20c0-7 12-7 12 0M16 5a3 3 0 010 6M17 14c3 0 4 3 4 6"/></svg>','Users',`<span class="nav-badge">${(sysData.users||[]).length}</span>`],
+    ['rides','<svg class="ic" viewBox="0 0 24 24"><path d="M5 16h14v-4l-2-6H7l-2 6zM5 12h14M7 16v3M17 16v3"/></svg>','Rides',`<span class="nav-badge">${(sysData.rides||[]).length}</span>`],
+    ['requests','<svg class="ic" viewBox="0 0 24 24"><path d="M4 8h15l-4-4M20 16H5l4 4"/></svg>','Requests & Bookings',s.pending_requests?`<span class="nav-badge alert">${s.pending_requests}</span>`:''],
+    ['needs','<svg class="ic" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>','Needs & Partners',''],
+    ['freepass','<svg class="ic" viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM9 12l2 2 4-4"/></svg>','Free Pass',fp.enabled?'<span class="nav-badge accent">ON</span>':''],
+    ['announcements','<svg class="ic" viewBox="0 0 24 24"><path d="M6 17V10a6 6 0 0112 0v7l2 1H4zM10 21h4"/></svg>','Announcements',b.enabled?'<span class="nav-badge accent">LIVE</span>':''],
+    ['broadcast','<svg class="ic" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM4 7l8 6 8-6"/></svg>','Owner Email',''],
+    ['security','<svg class="ic" viewBox="0 0 24 24"><path d="M12 3l7 4v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V7l7-4z"/></svg>','Security & DB','']
   ];
 
-  let bodyHTML='';
-  if(sysTab==='users'){
-    const list=(sysData.users||[]).filter(u=>sysMatch(`${u.id} ${u.name} ${u.email} ${u.phone} ${u.student_id} ${u.department} ${u.section}`));
-    bodyHTML=`<input class="sys-search" placeholder="Search users by name, email, phone, roll no, dept…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
-      +(list.length?list.map(u=>`<div class="sys-card">
+  let viewHTML='';
+  if(sysTab==='overview'){
+    viewHTML=`
+      <div class="sectionhead"><div><h2>System Overview</h2><div class="sub">Full administrative control across UniLift</div></div>
+      <div class="row" style="gap:8px"><button class="btn lime sm" onclick="sysOpenCreateUser()">+ Create User</button><button class="btn soft sm" onclick="sysTab='announcements';renderSysConsole()">Manage Banner</button></div></div>
+      <div class="sys-stats">
+        <div class="sys-stat"><b>${s.total_users||0}</b><small>Registered Users (${s.student_users||0} FAST · ${s.community_users||0} Comm)</small></div>
+        <div class="sys-stat"><b>${s.guest_users||0}</b><small>Active Free-Pass Guests</small></div>
+        <div class="sys-stat"><b>${s.active_sessions||0}</b><small>Active Sessions · ${s.banned_users||0} Banned</small></div>
+        <div class="sys-stat"><b>${s.active_rides||0}/${s.total_rides||0}</b><small>Active / Total Rides</small></div>
+        <div class="sys-stat"><b>${s.pending_requests||0}/${s.total_requests||0}</b><small>Pending / Total Requests</small></div>
+        <div class="sys-stat"><b>${s.active_connections||0}</b><small>Confirmed Active Connections</small></div>
+        <div class="sys-stat"><b>${s.open_passenger_requests||0}</b><small>Open Passenger Needs</small></div>
+        <div class="sys-stat"><b>${s.timetables_loaded||0}</b><small>Timetables · ${s.smtp_configured?'SMTP Ready':'SMTP Off'}</small></div>
+      </div>
+      <div class="grid2" style="gap:14px">
+        <div class="panel">
+          <h3 style="margin:0 0 8px">Live Announcement Status</h3>
+          ${b.enabled?`<div class="site-banner ${b.tone==='warn'?'warn':b.tone==='success'?'success':''}" style="margin:8px 0"><div><b>${esc(b.title||'Notice')}</b> ${esc(b.message||'')}</div></div>`:'<div class="muted">No active banner currently displayed.</div>'}
+          <div class="row" style="gap:8px;margin-top:10px">
+            <button class="btn soft sm" onclick="sysTab='announcements';renderSysConsole()">Edit Announcement</button>
+            ${b.enabled||b.title||b.message?`<button class="btn red sm" onclick="sysDeleteBanner()">Delete Banner</button>`:''}
+          </div>
+        </div>
+        <div class="panel">
+          <h3 style="margin:0 0 8px">Free Pass (No-Login Access)</h3>
+          <div class="muted">${fp.enabled?'<b style="color:var(--accent)">ENABLED</b> — Users can enter temporarily without logging in.':'<b>DISABLED</b> — Only registered accounts can log in.'}</div>
+          <div class="row" style="gap:8px;margin-top:12px">
+            <button class="btn lime sm" onclick="sysTab='freepass';renderSysConsole()">Configure Free Pass</button>
+          </div>
+        </div>
+      </div>`;
+  }else if(sysTab==='users'){
+    const raw=sysData.users||[];
+    const filtered=raw.filter(u=>{
+      if(sysUserFilter==='fast'&&(u.is_quick||u.is_guest))return false;
+      if(sysUserFilter==='community'&&(!u.is_quick||u.is_guest))return false;
+      if(sysUserFilter==='guest'&&!u.is_guest)return false;
+      if(sysUserFilter==='banned'&&!u.is_banned)return false;
+      return sysMatch(`${u.id} ${u.name} ${u.email} ${u.phone} ${u.student_id} ${u.department} ${u.section}`);
+    });
+    viewHTML=`<div class="sectionhead"><div><h2>Users (${filtered.length})</h2><div class="sub">Edit any user, reset passwords, ban/unban, impersonate, or delete</div></div>
+      <button class="btn lime sm" onclick="sysOpenCreateUser()">+ Create User</button></div>
+      <div class="tabs" style="margin-bottom:10px;flex-wrap:wrap">
+        ${[['all','All'],['fast','FASTians'],['community','Community'],['guest','Free Pass Guests'],['banned','Banned']].map(([k,l])=>`<button class="tab ${sysUserFilter===k?'active':''}" onclick="sysUserFilter='${k}';renderSysConsole()">${l}</button>`).join('')}
+      </div>
+      <input class="sys-search" placeholder="Search users by name, email, phone, roll no, dept…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
+      +(filtered.length?filtered.map(u=>`<div class="sys-card">
         <div class="row between" style="flex-wrap:wrap;gap:8px">
           <div>
             <b>#${u.id} · ${esc(u.name)}</b>
             ${u.is_banned?'<span class="tag" style="background:var(--red-soft);color:var(--red)">BANNED</span>':''}
-            ${u.is_guest?'<span class="tag">Temp Guest</span>':u.is_quick?'<span class="tag">Community</span>':'<span class="tag accent">Verified Student</span>'}
+            ${u.is_guest?'<span class="tag">Free Pass Guest</span>':u.is_quick?'<span class="tag">Community</span>':'<span class="tag accent">Verified Student</span>'}
             <div class="muted" style="font-size:12px;margin-top:4px">${esc(u.student_id)} · ${esc(u.department||'—')}${u.section?' ('+esc(u.section)+')':''} · ${esc(u.phone||'No phone')} · ${esc(u.email)}</div>
-            <div class="muted" style="font-size:11px;margin-top:2px">Created: ${esc(u.created_at)} · Rides: ${u.rides_count} · Active connections: ${u.connections_count} · Active sessions: ${u.sessions_count}</div>
+            <div class="muted" style="font-size:11px;margin-top:2px">Created: ${esc(u.created_at)} · Rides: ${u.rides_count} · Connections: ${u.connections_count} · Sessions: ${u.sessions_count}</div>
           </div>
           <div class="sys-actions">
             <button class="btn soft sm" onclick="sysOpenEditUser(${u.id})">Edit</button>
@@ -2060,16 +2139,27 @@ function renderSysConsole(){
         </div>
       </div>`).join(''):'<div class="empty">No matching users.</div>');
   }else if(sysTab==='rides'){
-    const list=(sysData.rides||[]).filter(r=>sysMatch(`${r.id} ${r.origin} ${r.destination} ${r.owner_name} ${r.owner_phone} ${r.kind} ${r.vehicle}`));
-    bodyHTML=`<input class="sys-search" placeholder="Search rides by route, owner, phone, type…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
-      +(list.length?list.map(r=>`<div class="sys-card">
+    const raw=sysData.rides||[];
+    const filtered=raw.filter(r=>{
+      if(sysRideFilter==='Instant'&&r.kind!=='Instant')return false;
+      if(sysRideFilter==='Permanent'&&r.kind!=='Permanent')return false;
+      if(sysRideFilter==='active'&&!r.active)return false;
+      if(sysRideFilter==='closed'&&r.active)return false;
+      return sysMatch(`${r.id} ${r.origin} ${r.destination} ${r.owner_name} ${r.owner_phone} ${r.kind} ${r.vehicle}`);
+    });
+    viewHTML=`<div class="sectionhead"><div><h2>Rides (${filtered.length})</h2><div class="sub">Full control over all Instant & Permanent rides</div></div></div>
+      <div class="tabs" style="margin-bottom:10px;flex-wrap:wrap">
+        ${[['all','All'],['Instant','Instant'],['Permanent','Permanent'],['active','Active'],['closed','Closed']].map(([k,l])=>`<button class="tab ${sysRideFilter===k?'active':''}" onclick="sysRideFilter='${k}';renderSysConsole()">${l}</button>`).join('')}
+      </div>
+      <input class="sys-search" placeholder="Search rides by route, owner, phone, type…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
+      +(filtered.length?filtered.map(r=>`<div class="sys-card">
         <div class="row between" style="flex-wrap:wrap;gap:8px">
           <div>
             <b>#${r.id} · ${esc(r.origin)} → ${esc(r.destination)}</b>
             <span class="tag">${esc(r.kind)}</span>
             <span class="tag">${r.active?'Active':'Closed'}</span>
             <div class="muted" style="font-size:12px;margin-top:4px">By: ${esc(r.owner_name)} (${esc(r.owner_phone||'—')}) · Seats: ${r.taken}/${r.seats_total} · Rs ${r.price} · Departs ${esc(r.departure_time)}${r.travel_date?' on '+esc(r.travel_date):''}${(r.days||[]).length?' ('+esc(r.days.join(', '))+')':''}</div>
-            ${(r.route_stops||[]).length?`<div class="muted" style="font-size:11px">Stops: ${esc(r.route_stops.join(' → '))}</div>`:''}
+            ${(r.route_stops||[]).length?`<div class="muted" style="font-size:11px">Stops: ${esc(r.route_stops.map(st=>`${st} (Rs ${(r.stop_prices||{})[st]||0})`).join(' → '))}</div>`:''}
           </div>
           <div class="sys-actions">
             <button class="btn soft sm" onclick="sysOpenEditRide(${r.id})">Edit</button>
@@ -2079,9 +2169,12 @@ function renderSysConsole(){
         </div>
       </div>`).join(''):'<div class="empty">No matching rides.</div>');
   }else if(sysTab==='requests'){
-    const list=(sysData.requests||[]).filter(q=>sysMatch(`${q.id} ${q.sender_name} ${q.recipient_name} ${q.origin} ${q.destination} ${q.status}`));
-    bodyHTML=`<input class="sys-search" placeholder="Search ride requests…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
-      +(list.length?list.map(q=>`<div class="sys-card">
+    const qlist=(sysData.requests||[]).filter(q=>sysMatch(`${q.id} ${q.sender_name} ${q.recipient_name} ${q.origin} ${q.destination} ${q.status}`));
+    const clist=(sysData.connections||[]).filter(cn=>sysMatch(`${cn.id} ${cn.owner_name} ${cn.student_name} ${cn.origin} ${cn.destination}`));
+    viewHTML=`<div class="sectionhead"><div><h2>Requests & Confirmed Bookings</h2><div class="sub">Force accept, decline, toggle, or delete any request or booking</div></div></div>
+      <input class="sys-search" placeholder="Search requests & connections…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">
+      <h3 style="margin:10px 0">Ride Requests (${qlist.length})</h3>`
+      +(qlist.length?qlist.map(q=>`<div class="sys-card">
         <div class="row between" style="flex-wrap:wrap;gap:8px">
           <div>
             <b>#${q.id} · ${esc(q.sender_name)} → ${esc(q.recipient_name)}</b>
@@ -2095,11 +2188,9 @@ function renderSysConsole(){
             <button class="btn red sm" onclick="sysDeleteRequest(${q.id})">Delete</button>
           </div>
         </div>
-      </div>`).join(''):'<div class="empty">No requests.</div>');
-  }else if(sysTab==='connections'){
-    const list=(sysData.connections||[]).filter(cn=>sysMatch(`${cn.id} ${cn.owner_name} ${cn.student_name} ${cn.origin} ${cn.destination}`));
-    bodyHTML=`<input class="sys-search" placeholder="Search connections…" value="${esc(sysSearch)}" oninput="sysSearch=this.value;renderSysConsole()">`
-      +(list.length?list.map(cn=>`<div class="sys-card">
+      </div>`).join(''):'<div class="empty">No requests.</div>')
+      +`<h3 style="margin:18px 0 10px">Confirmed Connections (${clist.length})</h3>`
+      +(clist.length?clist.map(cn=>`<div class="sys-card">
         <div class="row between" style="flex-wrap:wrap;gap:8px">
           <div>
             <b>#${cn.id} · Driver: ${esc(cn.owner_name)} ↔ Rider: ${esc(cn.student_name)}</b>
@@ -2116,7 +2207,8 @@ function renderSysConsole(){
     const prs=sysData.passenger_requests||[];
     const pts=sysData.partners||[];
     const pqs=sysData.partner_requests||[];
-    bodyHTML=`<h3 style="margin:6px 0 10px">Passenger Ride Requests (${prs.length})</h3>`
+    viewHTML=`<div class="sectionhead"><div><h2>Passenger Needs & Partners</h2><div class="sub">Moderate passenger ride requests and permanent partner links</div></div></div>
+      <h3 style="margin:6px 0 10px">Passenger Ride Requests (${prs.length})</h3>`
       +(prs.length?prs.map(p=>`<div class="sys-card"><div class="row between" style="flex-wrap:wrap;gap:8px">
         <div><b>#${p.id} · ${esc(p.requester_name)}</b> <span class="tag">${esc(p.status)}</span>
         <div class="muted" style="font-size:12px">${esc(p.origin)} → ${esc(p.destination)} · ${esc(p.travel_date)} ${esc(p.departure_time)} · Budget Rs ${p.budget} · ${esc(p.requester_phone||'')}</div></div>
@@ -2128,96 +2220,211 @@ function renderSysConsole(){
       +(pts.length?pts.map(pp=>`<div class="sys-card"><div class="row between"><div><b>#${pp.id} · ${esc(pp.user_one_name)} ↔ ${esc(pp.user_two_name)}</b> <span class="tag">${pp.active?'Active':'Ended'}</span></div><button class="btn red sm" onclick="sysDeletePartner(${pp.id})">Delete</button></div></div>`).join(''):'<div class="empty">None.</div>')
       +`<h3 style="margin:16px 0 10px">Permanent Partner Requests (${pqs.length})</h3>`
       +(pqs.length?pqs.map(pq=>`<div class="sys-card"><div class="row between"><div><b>#${pq.id} · ${esc(pq.sender_name)} → ${esc(pq.recipient_name)}</b> <span class="tag">${esc(pq.status)} (${pq.compatibility}%)</span></div><button class="btn red sm" onclick="sysDeletePartnerReq(${pq.id})">Delete</button></div></div>`).join(''):'<div class="empty">None.</div>');
+  }else if(sysTab==='freepass'){
+    viewHTML=`<div class="sectionhead"><div><h2>Free Pass (Temporary No-Login Access)</h2><div class="sub">Allow anyone to enter UniLift temporarily without logging in until you disable it</div></div></div>
+      <div class="panel">
+        <form id="sysFreePassForm">
+          <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="enabled" ${fp.enabled?'checked':''} style="width:auto"> <b>Enable Free Pass on Login Page</b></label>
+          <label>Button Label</label>
+          <input name="label" value="${esc(fp.label||'Continue with Free Pass (No Login)')}" maxlength="80">
+          <label>Notice shown to Free Pass users</label>
+          <textarea name="note" maxlength="300" placeholder="Temporary guest access enabled by Owner.">${esc(fp.note||'Temporary guest access enabled by Owner.')}</textarea>
+          <div class="row" style="gap:10px;margin-top:14px">
+            <button class="btn lime" type="submit">Save Free Pass Settings</button>
+            <button class="btn red" type="button" onclick="sysCleanupGuests()">Revoke All Active Free Pass Sessions (${s.guest_users||0})</button>
+          </div>
+        </form>
+      </div>`;
+  }else if(sysTab==='announcements'){
+    viewHTML=`<div class="sectionhead"><div><h2>Global Announcements</h2><div class="sub">Show or delete the live announcement banner on Login & Dashboard</div></div></div>
+      <div class="panel">
+        <h3 style="margin:0 0 8px">Live Preview</h3>
+        ${(b.title||b.message)?`<div class="site-banner ${b.tone==='warn'?'warn':b.tone==='success'?'success':''}"><div>${b.title?`<strong>${esc(b.title)}</strong> `:''}<span>${esc(b.message||'')}</span></div><span class="tag">${b.enabled?'VISIBLE':'HIDDEN'}</span></div>`:'<div class="muted" style="margin-bottom:10px">No announcement saved yet.</div>'}
+        <form id="sysBannerForm" style="margin-top:12px">
+          <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="enabled" ${b.enabled||(!b.title&&!b.message)?'checked':''} style="width:auto"> <b>Show banner across UniLift</b></label>
+          <label>Banner Style</label>
+          <select name="tone">
+            <option value="info" ${b.tone==='info'?'selected':''}>Teal / Info</option>
+            <option value="warn" ${b.tone==='warn'?'selected':''}>Amber / Alert</option>
+            <option value="success" ${b.tone==='success'?'selected':''}>Green / Success</option>
+          </select>
+          <label>Title (optional)</label><input name="title" value="${esc(b.title||'')}" placeholder="e.g. Service Notice">
+          <label>Message</label><textarea name="message" required placeholder="Write announcement text…">${esc(b.message||'')}</textarea>
+          <div class="row" style="gap:10px;margin-top:12px">
+            <button class="btn lime" type="submit">Save & Show Banner</button>
+            <button class="btn red" type="button" onclick="sysDeleteBanner()">Delete Announcement</button>
+          </div>
+        </form>
+      </div>`;
   }else if(sysTab==='broadcast'){
-    const b=sysData.banner||{enabled:false,title:'',message:'',tone:'info'};
-    bodyHTML=`<div class="sys-card">
-      <h3 style="margin:0 0 8px">Live Global Announcement Banner</h3>
-      <form id="sysBannerForm">
-        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="enabled" ${b.enabled?'checked':''} style="width:auto"> Show banner across UniLift</label>
-        <label>Banner Style</label>
-        <select name="tone">
-          <option value="info" ${b.tone==='info'?'selected':''}>Teal / Info</option>
-          <option value="warn" ${b.tone==='warn'?'selected':''}>Amber / Alert</option>
-          <option value="success" ${b.tone==='success'?'selected':''}>Green / Success</option>
-        </select>
-        <label>Title (optional)</label><input name="title" value="${esc(b.title||'')}" placeholder="e.g. Service Notice">
-        <label>Message</label><textarea name="message" placeholder="Write announcement text…">${esc(b.message||'')}</textarea>
-        <button class="btn lime" style="margin-top:10px">Save Banner</button>
-      </form>
-    </div>
-    <div class="sys-card">
-      <h3 style="margin:0 0 8px">Send Broadcast Notification / Email</h3>
-      <form id="sysBroadcastForm">
-        <label>Target User ID (leave empty for ALL users)</label>
-        <input name="user_id" type="number" placeholder="Blank = all non-banned users">
-        <label>Title</label><input name="title" required placeholder="Announcement title">
-        <label>Message</label><textarea name="body" required placeholder="Message body"></textarea>
-        <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" name="send_email" style="width:auto"> Also send via Gmail SMTP</label>
-        <button class="btn lime" style="margin-top:10px">Send Broadcast</button>
-      </form>
-    </div>`;
-  }else if(sysTab==='logs'){
-    const rates=sysData.rate_limits||[];
     const notifs=sysData.notifications||[];
-    bodyHTML=`<div class="row between" style="margin-bottom:10px"><h3 style="margin:0">Rate Limit Locks (${rates.length})</h3><button class="btn red sm" onclick="sysClearRateLimits()">Clear All Rate Limits</button></div>`
-      +(rates.length?rates.map(rl=>`<div class="sys-card"><div class="muted" style="font-size:12px"><b>${esc(rl.bucket)}</b> · attempts: ${rl.attempts} · blocked_until: ${rl.blocked_until} · hash: ${esc(String(rl.subject_hash||'').slice(0,14))}…</div></div>`).join(''):'<div class="empty">No active rate-limit records.</div>')
-      +`<h3 style="margin:16px 0 10px">Recent System Notifications (${notifs.length})</h3>`
+    viewHTML=`<div class="sectionhead"><div><h2>Owner Email & Notifications</h2><div class="sub">Emails sent from here use the UniLift template branded as <b>OWNER · Tasawar Memon</b></div></div></div>
+      <div class="panel">
+        <form id="sysBroadcastForm">
+          <label>Target User ID (leave empty for ALL non-banned users)</label>
+          <input name="user_id" type="number" placeholder="Blank = all non-banned users">
+          <label>Subject / Title</label><input name="title" required placeholder="Announcement title">
+          <label>Message</label><textarea name="body" required rows="4" placeholder="Write your message…"></textarea>
+          <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" name="send_email" checked style="width:auto"> Also send email via Gmail SMTP (from OWNER · Tasawar Memon)</label>
+          <button class="btn lime" style="margin-top:12px">Send Owner Message</button>
+        </form>
+      </div>
+      <div class="sectionhead" style="margin-top:18px"><div><h3>Recent Notifications (${notifs.length})</h3></div></div>`
       +(notifs.length?notifs.map(n=>`<div class="sys-card"><div class="row between" style="gap:8px"><div><b>#${n.id} · ${esc(n.user_name)}</b> (${esc(n.user_email)})<div class="muted" style="font-size:12px">${esc(n.title)} — ${esc(n.body)} (${esc(n.created_at)})</div></div><button class="btn red sm" onclick="sysDeleteNotif(${n.id})">Delete</button></div></div>`).join(''):'<div class="empty">No notifications.</div>');
+  }else if(sysTab==='security'){
+    const rates=sysData.rate_limits||[];
+    viewHTML=`<div class="sectionhead"><div><h2>Security, Rate Limits & Backup</h2><div class="sub">Manage rate-limit lockouts, guest cleanup, and export full JSON snapshot</div></div>
+      <div class="row" style="gap:8px"><button class="btn lime sm" onclick="sysDownloadBackup()">Download JSON Backup</button><button class="btn soft sm" onclick="sysCleanupGuests()">Clear All Guests</button><button class="btn red sm" onclick="sysClearRateLimits()">Clear All Rate Limits</button></div></div>
+      <h3 style="margin:8px 0 10px">Rate Limit Entries (${rates.length})</h3>`
+      +(rates.length?rates.map(rl=>`<div class="sys-card"><div class="muted" style="font-size:12px"><b>${esc(rl.bucket)}</b> · attempts: ${rl.attempts} · blocked_until: ${rl.blocked_until} · hash: ${esc(String(rl.subject_hash||'').slice(0,14))}…</div></div>`).join(''):'<div class="empty">No active rate-limit records.</div>');
   }
 
-  host.innerHTML=`<div class="sys-shell">
-    <div class="sys-head">
-      <div><b>UniLift Owner Console</b> <span class="tag">${s.smtp_configured?'SMTP Ready':'SMTP Off'} · ${s.timetables_loaded||0} Timetables</span></div>
-      <div class="row" style="gap:8px">
-        <button class="btn soft sm" onclick="loadSysOverview()">↻ Refresh</button>
-        <button class="btn red sm" onclick="lockSysConsole()">Lock & Exit</button>
-        <button class="btn ghost sm" onclick="closeSysConsole()">Minimize</button>
-      </div>
+  $('#app').innerHTML=`<header class="top">
+    <div class="brand" style="cursor:pointer;" onclick="sysTab='overview';renderSysConsole()">
+      ${brandLogoHTML()}
+      <div>UniLift<small>OWNER PORTAL · TASAWAR MEMON</small></div>
     </div>
-    <div class="sys-body">
-      <div class="sys-stats">
-        <div class="sys-stat"><b>${s.total_users||0}</b><small>Users (${s.student_users||0} FAST · ${s.community_users||0} Comm)</small></div>
-        <div class="sys-stat"><b>${s.active_sessions||0}</b><small>Active Sessions · ${s.banned_users||0} Banned</small></div>
-        <div class="sys-stat"><b>${s.active_rides||0}/${s.total_rides||0}</b><small>Active / Total Rides</small></div>
-        <div class="sys-stat"><b>${s.pending_requests||0}/${s.total_requests||0}</b><small>Pending / Total Requests</small></div>
-        <div class="sys-stat"><b>${s.active_connections||0}</b><small>Active Connections</small></div>
-        <div class="sys-stat"><b>${s.open_passenger_requests||0}</b><small>Open Passenger Needs</small></div>
-      </div>
-      <div class="tabs" style="margin-bottom:12px;flex-wrap:wrap">
-        ${tabs.map(([id,lbl])=>`<button class="tab ${sysTab===id?'active':''}" onclick="sysTab='${id}';renderSysConsole()">${lbl}</button>`).join('')}
-      </div>
-      ${bodyHTML}
+    <div class="topright">
+      <button class="btn ghost sm" onclick="loadSysOverview()">↻ Refresh</button>
+      <button class="btn soft sm" onclick="closeSysConsole()">Exit to App</button>
+      <button class="btn red sm" onclick="lockSysConsole()">Lock</button>
     </div>
-  </div>`;
+  </header>
+  <main class="shell">
+    <div class="hero">
+      <span class="eyebrow">OWNER CONTROL PORTAL · UNLIMITED ACCESS</span>
+      <h1>Tasawar Memon,<br>full control.</h1>
+      <p>Manage users, rides, bookings, Free Pass guest entry, global announcements, and Owner-branded emails from one expanded workspace.</p>
+    </div>
+    <div class="layout">
+      <aside class="sidebar" aria-label="Owner navigation">
+        ${navItems.map(([id,ic,lbl,badge])=>`<button class="navbtn ${sysTab===id?'active':''}" onclick="sysTab='${id}';renderSysConsole()">${ic}<span class="nav-label">${lbl}</span>${badge}</button>`).join('')}
+      </aside>
+      <section class="content" id="sysView">${viewHTML}</section>
+    </div>
+  </main>
+  <nav class="mobile-nav" aria-label="Owner mobile navigation">
+    <button class="mnav-btn ${sysTab==='overview'?'active':''}" onclick="sysTab='overview';renderSysConsole()">${navItems[0][1]}<span>Overview</span></button>
+    <button class="mnav-btn ${sysTab==='users'?'active':''}" onclick="sysTab='users';renderSysConsole()">${navItems[1][1]}<span>Users</span></button>
+    <button class="mnav-btn ${sysTab==='rides'?'active':''}" onclick="sysTab='rides';renderSysConsole()">${navItems[2][1]}<span>Rides</span></button>
+    <button class="mnav-btn ${sysTab==='announcements'?'active':''}" onclick="sysTab='announcements';renderSysConsole()">${navItems[6][1]}<span>Banner</span></button>
+    <button class="mnav-btn" onclick="openOwnerMobileMenu()">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      <span>More</span>
+    </button>
+  </nav>`;
 
-  if(sysTab==='broadcast'){
-    const bf=$('#sysBannerForm');
-    if(bf)bf.onsubmit=async e=>{
-      e.preventDefault();
-      const fd=new FormData(e.target);
-      const payload={enabled:!!fd.get('enabled'),tone:fd.get('tone')||'info',title:fd.get('title')||'',message:fd.get('message')||''};
-      try{
-        await api('/_sys/banner',{method:'POST',body:JSON.stringify(payload)});
-        publicNotice=payload;
-        const slot=$('#authNoticeSlot');
-        if(slot)slot.innerHTML=siteBannerHTML(publicNotice);
-        if(me){me.banner=payload;render();}
-        toast('Banner updated.');
-        await loadSysOverview();
-      }catch(err){toast(err.message);}
-    };
-    const bcf=$('#sysBroadcastForm');
-    if(bcf)bcf.onsubmit=async e=>{
-      e.preventDefault();
-      const fd=new FormData(e.target);
-      const uidRaw=String(fd.get('user_id')||'').trim();
-      try{
-        const r=await api('/_sys/broadcast',{method:'POST',body:JSON.stringify({title:fd.get('title'),body:fd.get('body'),send_email:!!fd.get('send_email'),user_id:uidRaw?Number(uidRaw):null})});
-        toast(`Sent to ${r.recipients} user(s).`);
-        await loadSysOverview();
-      }catch(err){toast(err.message);}
-    };
-  }
+  const bf=$('#sysBannerForm');
+  if(bf)bf.onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    const payload={enabled:!!fd.get('enabled'),tone:fd.get('tone')||'info',title:fd.get('title')||'',message:fd.get('message')||''};
+    try{
+      await api('/_sys/banner',{method:'POST',body:JSON.stringify(payload)});
+      publicNotice={...(publicNotice||{}),...payload};
+      if(me)me.banner=payload;
+      toast(payload.enabled?'Banner saved & live!':'Banner saved (hidden).');
+      await loadSysOverview();
+    }catch(err){toast(err.message);}
+  };
+  const fpf=$('#sysFreePassForm');
+  if(fpf)fpf.onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    const payload={enabled:!!fd.get('enabled'),label:fd.get('label')||'Continue with Free Pass (No Login)',note:fd.get('note')||''};
+    try{
+      await api('/_sys/free-pass',{method:'POST',body:JSON.stringify(payload)});
+      publicNotice={...(publicNotice||{}),free_pass:payload};
+      toast(payload.enabled?'Free Pass enabled!':'Free Pass disabled & guest sessions cleared.');
+      await loadSysOverview();
+    }catch(err){toast(err.message);}
+  };
+  const bcf=$('#sysBroadcastForm');
+  if(bcf)bcf.onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    const uidRaw=String(fd.get('user_id')||'').trim();
+    try{
+      const r=await api('/_sys/broadcast',{method:'POST',body:JSON.stringify({title:fd.get('title'),body:fd.get('body'),send_email:!!fd.get('send_email'),user_id:uidRaw?Number(uidRaw):null})});
+      toast(`Sent to ${r.recipients} user(s).`);
+      await loadSysOverview();
+    }catch(err){toast(err.message);}
+  };
+}
+
+function openOwnerMobileMenu(){
+  const host=document.createElement('div');
+  host.id='mobile-menu-sheet';
+  host.className='mobile-sheet-back';
+  host.onclick=e=>{if(e.target===host)closeMobileMenu();};
+  host.innerHTML=`<div class="mobile-sheet" role="dialog"><div class="mobile-sheet-handle"></div>
+    <div class="row between" style="margin-bottom:14px"><b>Owner Sections</b><button class="close" onclick="closeMobileMenu()">✕</button></div>
+    <div class="mobile-sheet-grid">
+      <button class="mobile-sheet-item" onclick="closeMobileMenu();sysTab='requests';renderSysConsole()"><span>Requests & Bookings</span></button>
+      <button class="mobile-sheet-item" onclick="closeMobileMenu();sysTab='needs';renderSysConsole()"><span>Needs & Partners</span></button>
+      <button class="mobile-sheet-item" onclick="closeMobileMenu();sysTab='freepass';renderSysConsole()"><span>Free Pass</span></button>
+      <button class="mobile-sheet-item" onclick="closeMobileMenu();sysTab='broadcast';renderSysConsole()"><span>Owner Email</span></button>
+      <button class="mobile-sheet-item" onclick="closeMobileMenu();sysTab='security';renderSysConsole()"><span>Security & DB</span></button>
+      <button class="mobile-sheet-item danger" onclick="closeMobileMenu();lockSysConsole()"><span>Lock & Exit</span></button>
+    </div></div>`;
+  document.body.appendChild(host);
+}
+
+function sysOpenCreateUser(){
+  openModal(`<span class="eyebrow">OWNER CREATE USER</span><h2>New Account</h2>
+    <form id="sysCreateUserForm">
+      <label>Full Name</label><input name="name" required placeholder="Full name">
+      <label>Email</label><input name="email" type="email" placeholder="user@example.com">
+      <label>Phone</label><input name="phone" placeholder="03XXXXXXXXX">
+      <label>Password (8+ chars)</label><input name="password" type="password" required minlength="8" placeholder="At least 8 characters">
+      <label>Student ID / Roll No (optional)</label><input name="student_id" placeholder="e.g. 25K-0021">
+      <label>Department</label><input name="department" placeholder="e.g. AI Engineering">
+      <label>Section</label><input name="section" placeholder="e.g. BAI-3A">
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="is_quick" style="width:auto"> Community Account</label>
+      <button class="btn lime" style="margin-top:12px;width:100%">Create User</button>
+    </form>`);
+  $('#sysCreateUserForm').onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    try{
+      await api('/_sys/users',{method:'POST',body:JSON.stringify({
+        name:fd.get('name'),email:fd.get('email')||'',phone:fd.get('phone')||'',
+        password:fd.get('password'),student_id:fd.get('student_id')||'',
+        department:fd.get('department')||'',section:fd.get('section')||'',is_quick:!!fd.get('is_quick')
+      })});
+      closeModal();toast('User created.');await loadSysOverview();
+    }catch(err){toast(err.message);}
+  };
+}
+
+async function sysDeleteBanner(){
+  if(!confirm('Delete the announcement banner?'))return;
+  try{
+    await api('/_sys/banner',{method:'DELETE'});
+    publicNotice={...(publicNotice||{}),enabled:false,title:'',message:'',tone:'info'};
+    if(me)me.banner=publicNotice;
+    toast('Announcement deleted.');
+    await loadSysOverview();
+  }catch(e){toast(e.message);}
+}
+
+async function sysCleanupGuests(){
+  try{
+    await api('/_sys/guests/cleanup',{method:'POST'});
+    toast('All temporary guest sessions cleared.');
+    await loadSysOverview();
+  }catch(e){toast(e.message);}
+}
+
+function sysDownloadBackup(){
+  if(!sysData)return;
+  const blob=new Blob([JSON.stringify(sysData,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=`unilift-backup-${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Backup downloaded.');
 }
 
 function sysOpenEditUser(uid){

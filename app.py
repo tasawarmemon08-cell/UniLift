@@ -371,8 +371,16 @@ def init():
           CREATE INDEX IF NOT EXISTS idx_partner_user_one ON permanent_partners(user_one,active);
           CREATE INDEX IF NOT EXISTS idx_partner_user_two ON permanent_partners(user_two,active);
         ''')
-        # Wipe any previous temporary guest sessions/data whenever the server starts fresh
-        cleanup_all_guests(c)
+        # Wipe previous temporary guest sessions only when Free Pass is disabled
+        fp_row = c.execute("SELECT value FROM site_settings WHERE key='free_pass'").fetchone()
+        fp_enabled = False
+        if fp_row:
+            try:
+                fp_enabled = bool(json.loads(fp_row['value'] or '{}').get('enabled'))
+            except Exception:
+                fp_enabled = False
+        if not fp_enabled:
+            cleanup_all_guests(c)
 
 
 init()
@@ -461,6 +469,21 @@ def get_site_banner(c):
         'title': str(data.get('title') or ''),
         'message': str(data.get('message') or ''),
         'tone': str(data.get('tone') or 'info') if data.get('tone') in ('info', 'warn', 'success') else 'info',
+    }
+
+
+def get_free_pass(c):
+    row = c.execute("SELECT value FROM site_settings WHERE key='free_pass'").fetchone()
+    if not row:
+        return {'enabled': False, 'label': 'Continue with Free Pass (No Login)', 'note': 'Temporary guest access enabled by Owner.'}
+    try:
+        data = json.loads(row['value'] or '{}')
+    except Exception:
+        return {'enabled': False, 'label': 'Continue with Free Pass (No Login)', 'note': 'Temporary guest access enabled by Owner.'}
+    return {
+        'enabled': bool(data.get('enabled')),
+        'label': str(data.get('label') or 'Continue with Free Pass (No Login)'),
+        'note': str(data.get('note') or 'Temporary guest access enabled by Owner.'),
     }
 
 
@@ -739,6 +762,11 @@ def auth(request: Request, authorization: Optional[str] = Header(default=None)):
         with db() as c:
             c.execute('DELETE FROM sessions WHERE user_id=?', (user_dict['id'],))
         raise HTTPException(403, 'Your account has been suspended.')
+    if user_dict.get('is_guest'):
+        with db() as c:
+            if not get_free_pass(c).get('enabled'):
+                delete_guest_user(c, user_dict['id'])
+                raise HTTPException(401, 'Free Pass has been closed by the owner.')
     return user_dict
 
 
@@ -763,13 +791,12 @@ def mask_guest_fields(item: dict, flag_key: str, name_key: str, roll_key: Option
 
 
 def clean_stop_prices(stops, given, full_price):
-    """Each intermediate stop needs its own fare: what a passenger pays to get off there."""
+    """Each intermediate stop needs its own fare (independent of base price)."""
     prices = {str(k).strip(): int(v) for k, v in given.items()}
     for stop in stops:
         fare = prices.get(stop, 0)
-        if fare < 1 or fare > 100000 or (full_price > 0 and fare > full_price):
-            upper = full_price if full_price > 0 else 100000
-            raise HTTPException(400, f'Enter a fare for {stop} between Rs 1 and Rs {upper}.')
+        if fare < 1 or fare > 100000:
+            raise HTTPException(400, f'Enter a fare for {stop} between Rs 1 and Rs 100000.')
     return {stop: prices.get(stop, 0) for stop in stops}
 
 
@@ -816,12 +843,12 @@ def offered_ride_details(owner_name, ride, stops, stop_prices):
     return details
 
 
-def notify(c, uid, title, body, email=False, details=(), phone='', email_body=None, email_actions=()):
+def notify(c, uid, title, body, email=False, details=(), phone='', email_body=None, email_actions=(), owner_sender=False):
     c.execute('INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)', (uid, title, body, stamp()))
     if email:
         u = c.execute('SELECT email FROM users WHERE id=?', (uid,)).fetchone()
         if u:
-            c.outbox.append((u['email'], title, email_body or body, details, phone, email_actions))
+            c.outbox.append((u['email'], title, email_body or body, details, phone, email_actions, owner_sender))
 
 
 def _has_active_relationship(c, user_a: int, user_b: int) -> bool:
@@ -1076,6 +1103,27 @@ class OwnerRidePatch(BaseModel):
 
 class OwnerPassengerStatusPatch(BaseModel):
     status: str = Field(min_length=1, max_length=20)
+
+
+class OwnerFreePassBody(BaseModel):
+    enabled: bool = False
+    label: str = Field(default='Continue with Free Pass (No Login)', max_length=80)
+    note: str = Field(default='Temporary guest access enabled by Owner.', max_length=300)
+
+
+class FreePassEnterBody(BaseModel):
+    name: str = Field(default='Guest', max_length=60)
+
+
+class OwnerCreateUserBody(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    email: str = Field(default='', max_length=200)
+    phone: str = Field(default='', max_length=30)
+    password: str = Field(min_length=8, max_length=128)
+    student_id: str = Field(default='', max_length=40)
+    department: str = Field(default='', max_length=80)
+    section: str = Field(default='', max_length=20)
+    is_quick: bool = False
 
 
 @app.get('/')
@@ -1394,22 +1442,26 @@ def logout(
 
 @app.get('/api/me')
 def me(user=Depends(auth)):
+    with db() as c:
+        banner = get_site_banner(c)
+        free_pass = get_free_pass(c)
     if user.get('is_guest'):
         if user.get('leave_at'):
             with db() as c:
                 c.execute('UPDATE users SET leave_at=NULL WHERE id=?', (user['id'],))
         return {
             'id': user['id'],
-            'name': 'Guest',
-            'student_id': 'GUEST',
-            'department': 'Temporary Guest',
+            'name': user.get('name') or 'Guest',
+            'student_id': 'FREE PASS',
+            'department': 'Temporary Free Pass',
             'phone': user.get('phone') or '',
             'is_guest': True,
+            'is_quick': True,
             'permanent_match_opt_in': 0,
+            'banner': banner,
+            'free_pass': free_pass,
         }
     is_quick = bool(user.get('is_quick'))
-    with db() as c:
-        banner = get_site_banner(c)
     return {
         'id': user['id'],
         'name': user['name'],
@@ -1423,13 +1475,37 @@ def me(user=Depends(auth)):
         'is_guest': False,
         'is_quick': is_quick,
         'banner': banner,
+        'free_pass': free_pass,
     }
 
 
 @app.get('/api/public/notice')
 def public_notice():
     with db() as c:
-        return get_site_banner(c)
+        data = get_site_banner(c)
+        data['free_pass'] = get_free_pass(c)
+        return data
+
+
+@app.post('/api/free-pass/enter')
+def enter_free_pass(response: Response, x: Optional[FreePassEnterBody] = None):
+    display_name = (x.name.strip() if x and x.name else '') or 'Free Pass Guest'
+    with db() as c:
+        fp = get_free_pass(c)
+        if not fp.get('enabled'):
+            raise HTTPException(403, 'Free Pass is currently disabled by the owner.')
+        sid = f"FP-{secrets.token_hex(4).upper()}"
+        email = f"fp_{secrets.token_hex(5)}@guest.unilift.local"
+        cur = c.execute(
+            'INSERT INTO users(name,email,password_hash,student_id,phone,department,created_at,permanent_match_opt_in,is_guest,is_quick) '
+            'VALUES(?,?,?,?,?,?,?,0,1,1)',
+            (display_name[:60], email, DUMMY_PASSWORD_HASH, sid, '', 'Temporary Free Pass', stamp()),
+        )
+        uid = cur.lastrowid
+        tok = secrets.token_urlsafe(32)
+        c.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, stamp()))
+        set_session_cookies(response, tok)
+    return {'ok': True, 'user': {'id': uid, 'name': display_name[:60], 'is_guest': True, 'is_quick': True}}
 
 
 @app.post('/api/account/delete')
@@ -2470,7 +2546,6 @@ def sys_unlock(x: OwnerUnlockBody, request: Request, response: Response):
     if not expected:
         raise HTTPException(404, 'Not found.')
     ip = client_ip(request)
-    enforce_rate_limit('owner-unlock-ip', ip, 5, 900, 1800)
     if not hmac.compare_digest(x.password.encode('utf-8'), expected.encode('utf-8')):
         security_log.warning('Failed owner unlock attempt from %s.', ip)
         raise HTTPException(401, 'Invalid passcode.')
@@ -2479,6 +2554,7 @@ def sys_unlock(x: OwnerUnlockBody, request: Request, response: Response):
     exp = (now_dt + timedelta(seconds=OWNER_SESSION_TTL_SECONDS)).isoformat(timespec='seconds')
     ip_hash = hashlib.sha256(ip.encode()).hexdigest()[:16]
     with db() as c:
+        c.execute("DELETE FROM request_rate_limits WHERE bucket='owner-unlock-ip'")
         c.execute('DELETE FROM owner_sessions WHERE expires_at<?', (stamp(),))
         c.execute('INSERT INTO owner_sessions(token,created_at,expires_at,ip_hash) VALUES(?,?,?,?)', (tok, stamp(), exp, ip_hash))
     set_owner_cookies(response, request, tok)
@@ -2557,6 +2633,7 @@ def sys_overview(_=Depends(require_owner)):
             'FROM request_rate_limits ORDER BY blocked_until DESC, window_started DESC LIMIT 100'
         ).fetchall()
         banner = get_site_banner(c)
+        free_pass = get_free_pass(c)
         users_list = [dict(r) for r in users_rows]
         rides_list = []
         for r in rides_rows:
@@ -2597,6 +2674,7 @@ def sys_overview(_=Depends(require_owner)):
     return {
         'stats': stats,
         'banner': banner,
+        'free_pass': free_pass,
         'users': users_list,
         'rides': rides_list,
         'requests': reqs_list,
@@ -2627,6 +2705,59 @@ def sys_update_banner(x: OwnerBannerBody, _=Depends(require_owner)):
     return {'ok': True}
 
 
+@app.delete('/api/_sys/banner', include_in_schema=False)
+def sys_delete_banner(_=Depends(require_owner)):
+    with db() as c:
+        c.execute("DELETE FROM site_settings WHERE key='banner'")
+    return {'ok': True}
+
+
+@app.post('/api/_sys/free-pass', include_in_schema=False)
+def sys_update_free_pass(x: OwnerFreePassBody, _=Depends(require_owner)):
+    payload = json.dumps({
+        'enabled': bool(x.enabled),
+        'label': (x.label.strip() or 'Continue with Free Pass (No Login)'),
+        'note': x.note.strip(),
+    })
+    with db() as c:
+        c.execute(
+            'INSERT INTO site_settings(key,value,updated_at) VALUES(?,?,?) '
+            'ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',
+            ('free_pass', payload, stamp()),
+        )
+        if not x.enabled:
+            cleanup_all_guests(c)
+    return {'ok': True}
+
+
+@app.post('/api/_sys/guests/cleanup', include_in_schema=False)
+def sys_cleanup_guests(_=Depends(require_owner)):
+    with db() as c:
+        cleanup_all_guests(c)
+    return {'ok': True}
+
+
+@app.post('/api/_sys/users', include_in_schema=False)
+def sys_create_user(x: OwnerCreateUserBody, _=Depends(require_owner)):
+    sid = x.student_id.strip().upper() or f"ADMIN-{secrets.token_hex(4).upper()}"
+    em = x.email.strip().lower() or f"user_{secrets.token_hex(4)}@quick.unilift.local"
+    with db() as c:
+        if c.execute('SELECT 1 FROM users WHERE lower(email)=?', (em,)).fetchone():
+            raise HTTPException(409, 'Email is already in use.')
+        if c.execute('SELECT 1 FROM users WHERE student_id=?', (sid,)).fetchone():
+            raise HTTPException(409, 'Student ID already exists.')
+        cur = c.execute(
+            'INSERT INTO users(name,email,password_hash,student_id,phone,department,section,created_at,permanent_match_opt_in,is_guest,is_quick) '
+            'VALUES(?,?,?,?,?,?,?,?,?,0,?)',
+            (x.name.strip(), em, hashpw(x.password), sid, x.phone.strip(), x.department.strip(), x.section.strip().upper(), stamp(), 0 if x.is_quick else 1, 1 if x.is_quick else 0),
+        )
+        uid = cur.lastrowid
+        rec = student_timetables().get(sid)
+        if rec and not x.is_quick:
+            sync_user_timetable(c, uid, rec.get('days', {}))
+    return {'ok': True, 'id': uid}
+
+
 @app.post('/api/_sys/broadcast', include_in_schema=False)
 def sys_broadcast(x: OwnerBroadcastBody, _=Depends(require_owner)):
     count = 0
@@ -2636,13 +2767,13 @@ def sys_broadcast(x: OwnerBroadcastBody, _=Depends(require_owner)):
             if not u:
                 raise HTTPException(404, 'User not found.')
             can_email = bool(x.send_email and is_valid_email_address(str(u['email'] or '')) and not str(u['email']).endswith('.local'))
-            notify(c, u['id'], x.title.strip(), x.body.strip(), email=can_email)
+            notify(c, u['id'], x.title.strip(), x.body.strip(), email=can_email, owner_sender=True)
             count = 1
         else:
             rows = c.execute("SELECT id,email FROM users WHERE COALESCE(is_guest,0)=0 AND COALESCE(is_banned,0)=0").fetchall()
             for r in rows:
                 can_email = bool(x.send_email and is_valid_email_address(str(r['email'] or '')) and not str(r['email']).endswith('.local'))
-                notify(c, r['id'], x.title.strip(), x.body.strip(), email=can_email)
+                notify(c, r['id'], x.title.strip(), x.body.strip(), email=can_email, owner_sender=True)
                 count += 1
     return {'ok': True, 'recipients': count}
 

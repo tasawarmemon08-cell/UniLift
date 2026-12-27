@@ -83,8 +83,11 @@ def tel_link(phone):
     return f'tel:+{digits}' if digits else ''
 
 
-def plain_text(subject, body, details, phone, actions=()):
-    lines = [subject, '=' * len(subject), '', body, '']
+def plain_text(subject, body, details, phone, actions=(), owner_sender=False):
+    lines = [subject, '=' * len(subject), '']
+    if owner_sender:
+        lines.extend(['OWNER', 'Tasawar Memon', ''])
+    lines.extend([body, ''])
     lines.extend(f'• {label}: {value}' for label, value in details)
     if phone:
         lines.append(f'• Contact number: {phone} ({tel_link(phone)})')
@@ -94,7 +97,7 @@ def plain_text(subject, body, details, phone, actions=()):
     return '\n'.join(lines)
 
 
-def html_page(subject, body, details, phone, actions=()):
+def html_page(subject, body, details, phone, actions=(), owner_sender=False):
     items = ''.join(
         '<li style="margin:0 0 10px;padding-left:3px;line-height:1.55">'
         f'<strong style="color:#17231c">{escape(str(label))}:</strong> '
@@ -143,6 +146,15 @@ def html_page(subject, body, details, phone, actions=()):
             + ''.join(buttons) +
             '</div>'
         )
+    owner_block = ''
+    if owner_sender:
+        owner_block = (
+            '<div style="margin:0 0 16px;padding:10px 14px;background:#f3faed;'
+            'border:1px solid #e1efd6;border-left:4px solid #a8ed63;border-radius:8px;display:inline-block">'
+            '<div style="font-size:10px;font-weight:800;letter-spacing:1.4px;text-transform:uppercase;color:#63805e;line-height:1.2">OWNER</div>'
+            '<div style="font-size:15px;font-weight:800;color:#17231c;margin-top:2px">Tasawar Memon</div>'
+            '</div>'
+        )
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
 <body style="margin:0;padding:28px 12px;background:#eef2ef;font-family:Arial,Helvetica,sans-serif;color:#17231c">
@@ -150,6 +162,7 @@ def html_page(subject, body, details, phone, actions=()):
   <div style="background:#07110d;padding:22px 28px;color:#a8ed63;font-size:23px;font-weight:800;letter-spacing:.3px">UniLift</div>
   <div style="padding:28px">
     <div style="font-size:11px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#63805e;margin-bottom:9px">Notification</div>
+    {owner_block}
     <h2 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#17231c">{escape(str(subject))}</h2>
     <p style="margin:0;line-height:1.7;color:#435047">{escape(str(body)).replace(chr(10), '<br>')}</p>
     {box}{call}{action_html}
@@ -161,14 +174,14 @@ def html_page(subject, body, details, phone, actions=()):
 </div></body></html>'''
 
 
-def _deliver(to, subject, body, details, phone, user, password, actions=()):
+def _deliver(to, subject, body, details, phone, user, password, actions=(), owner_sender=False):
     msg = EmailMessage()
     msg['From'] = formataddr(('UniLift', user))
     msg['To'] = to
     msg['Subject'] = subject if subject.lower().startswith('unilift') else f'UniLift: {subject}'
     msg['X-Mailer'] = 'UniLift notification service'
-    msg.set_content(plain_text(subject, body, details, phone, actions))
-    msg.add_alternative(html_page(subject, body, details, phone, actions), subtype='html')
+    msg.set_content(plain_text(subject, body, details, phone, actions, owner_sender=owner_sender))
+    msg.add_alternative(html_page(subject, body, details, phone, actions, owner_sender=owner_sender), subtype='html')
 
     host = os.environ.get('SMTP_HOST', 'smtp.gmail.com').strip()
     try:
@@ -221,7 +234,7 @@ def is_configured():
     return bool(os.environ.get('SMTP_USER', '').strip() and os.environ.get('SMTP_PASS', '').strip())
 
 
-def send_email(to, subject, body, details=(), phone='', actions=()):
+def send_email(to, subject, body, details=(), phone='', actions=(), owner_sender=False):
     """Queue an email; True means queued, not confirmed delivered."""
     recipient = (to or '').strip()
     if not recipient or recipient.lower().endswith('.local'):
@@ -236,9 +249,9 @@ def send_email(to, subject, body, details=(), phone='', actions=()):
         _log.warning('Email skipped: SMTP_USER or SMTP_PASS is not configured.')
         return False
     if os.environ.get('VERCEL'):
-        return _deliver(recipient, str(subject), str(body), list(details), str(phone or ''), user, password, list(actions))
+        return _deliver(recipient, str(subject), str(body), list(details), str(phone or ''), user, password, list(actions), bool(owner_sender))
     try:
-        _pool.submit(_deliver, recipient, str(subject), str(body), list(details), str(phone or ''), user, password, list(actions))
+        _pool.submit(_deliver, recipient, str(subject), str(body), list(details), str(phone or ''), user, password, list(actions), bool(owner_sender))
         _log.info('Email notification queued for %s.', recipient)
         return True
     except RuntimeError:
