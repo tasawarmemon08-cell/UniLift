@@ -55,6 +55,9 @@ async function api(path,opts={}){
     let r=await fetch(API+path,{...opts,headers:h,credentials:'same-origin'});
     let d=await r.json().catch(()=>({detail:'Unexpected server response'}));
     if(!r.ok){
+      if(r.status===503 && d.maintenance && !sysMode && !String(path||'').startsWith('/_sys/')){
+        if(typeof showMaintenanceOverlay==='function')showMaintenanceOverlay(d.detail);
+      }
       const err=new Error(d.detail||'Something went wrong');
       err.status=r.status;
       throw err;
@@ -2585,5 +2588,24 @@ function removeMaintenanceOverlay(){
 // Silent background sync: new requests/rides appear on their own, but the screen is only repainted when the data
 // actually changed, never while you are typing, and your place on the page (tab, search, scroll) is kept.
 setInterval(()=>refresh(false,true),5000);
+// Live maintenance watcher: immediately shuts down or restores all open tabs without requiring a refresh.
+setInterval(async()=>{
+  if(sysMode)return;
+  try{
+    const notice=await fetch(API+'/public/notice',{credentials:'same-origin'}).then(r=>r.ok?r.json():null).catch(()=>null);
+    if(!notice||!notice.maintenance)return;
+    if(notice.maintenance.enabled){
+      const isOwnerActive=await fetch(API+'/_sys/status',{credentials:'same-origin'}).then(r=>r.ok).catch(()=>false);
+      if(!isOwnerActive){
+        showMaintenanceOverlay(notice.maintenance.message);
+      }else{
+        removeMaintenanceOverlay();
+      }
+    }else if(document.getElementById('maintOverlay')){
+      removeMaintenanceOverlay();
+      boot();
+    }
+  }catch{}
+},4000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh(false,true);});
 window.addEventListener('online',()=>refresh(false,true));
