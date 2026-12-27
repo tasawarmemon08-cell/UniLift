@@ -489,7 +489,7 @@ function typingInView(){
   return a.tagName==='INPUT'&&!['checkbox','radio','button','submit'].includes(a.type);
 }
 function dataSignature(){
-  return JSON.stringify([rides,myrides,reqs,passengerReqs,connections,students,notifications,recommended,partnerData,historyData]);
+  return JSON.stringify([rides,myrides,reqs,passengerReqs,connections,students,notifications,recommended,partnerData,historyData,me?.banner||null]);
 }
 
 function timeRange(list){
@@ -1840,7 +1840,7 @@ async function refresh(manual=false,background=false){
     ]);
     // A button was pressed while this was loading: the data may be stale, so drop it. The press triggers its own fresh sync.
     if(background&&startVersion!==mutationVersion)return;
-    if(sync){reqs=sync.requests||reqs;passengerReqs=sync.passenger_requests||passengerReqs;}
+    if(sync){reqs=sync.requests||reqs;passengerReqs=sync.passenger_requests||passengerReqs;if(sync.banner&&me){me.banner=sync.banner;publicNotice=sync.banner;}}
     const freshNotices=(nt||[]).filter(n=>!knownNotificationIds.has(n.id));
     (nt||[]).forEach(n=>knownNotificationIds.add(n.id));
     rides=rd;myrides=mr;connections=cn;students=st;notifications=nt;recommended=rc;partnerData=pd;historyData=hs;
@@ -2195,11 +2195,15 @@ function renderSysConsole(){
     if(bf)bf.onsubmit=async e=>{
       e.preventDefault();
       const fd=new FormData(e.target);
+      const payload={enabled:!!fd.get('enabled'),tone:fd.get('tone')||'info',title:fd.get('title')||'',message:fd.get('message')||''};
       try{
-        await api('/_sys/banner',{method:'POST',body:JSON.stringify({enabled:!!fd.get('enabled'),tone:fd.get('tone')||'info',title:fd.get('title')||'',message:fd.get('message')||''})});
+        await api('/_sys/banner',{method:'POST',body:JSON.stringify(payload)});
+        publicNotice=payload;
+        const slot=$('#authNoticeSlot');
+        if(slot)slot.innerHTML=siteBannerHTML(publicNotice);
+        if(me){me.banner=payload;render();}
         toast('Banner updated.');
         await loadSysOverview();
-        if(me)await refresh(false,false);
       }catch(err){toast(err.message);}
     };
     const bcf=$('#sysBroadcastForm');

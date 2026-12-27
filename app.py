@@ -2160,7 +2160,8 @@ def sync_updates(user=Depends(auth)):
             for r in passenger_rows
         ]
         notice_rows = c.execute('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 20', (user['id'],)).fetchall()
-    return {'requests': request_items, 'passenger_requests': passenger_items, 'notifications': [dict(n) for n in notice_rows], 'server_time': stamp()}
+        banner = get_site_banner(c)
+    return {'requests': request_items, 'passenger_requests': passenger_items, 'notifications': [dict(n) for n in notice_rows], 'banner': banner, 'server_time': stamp()}
 
 
 @app.get('/api/public/rides')
