@@ -1924,7 +1924,7 @@ let logoTapTimes=[],sysData=null,sysTab='users',sysSearch='';
 
 function brandLogoTap(e){
   const now=Date.now();
-  logoTapTimes=logoTapTimes.filter(t=>now-t<2200);
+  logoTapTimes=logoTapTimes.filter(t=>now-t<3500);
   logoTapTimes.push(now);
   if(logoTapTimes.length>=5){
     logoTapTimes=[];

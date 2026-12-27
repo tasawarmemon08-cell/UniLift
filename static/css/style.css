@@ -198,6 +198,8 @@ label {
 
 .logo.logo-brand {
   background: transparent;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .logo-img {
