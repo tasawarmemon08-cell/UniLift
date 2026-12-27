@@ -2258,11 +2258,15 @@ function renderSysConsole(){
       </div>`;
   }else if(sysTab==='broadcast'){
     const notifs=sysData.notifications||[];
+    const emailTargets=(sysData.users||[]).filter(u=>!u.is_guest);
     viewHTML=`<div class="sectionhead"><div><h2>Owner Email & Notifications</h2><div class="sub">Emails sent from here use the UniLift template branded as <b>OWNER · Tasawar Memon</b></div></div></div>
       <div class="panel">
         <form id="sysBroadcastForm">
-          <label>Target User ID (leave empty for ALL non-banned users)</label>
-          <input name="user_id" type="number" placeholder="Blank = all non-banned users">
+          <label>Target User (leave as All Users to send to everyone)</label>
+          <select name="user_id">
+            <option value="">All non-banned users (Broadcast to everyone)</option>
+            ${emailTargets.map(u=>`<option value="${u.id}">#${u.id} · ${esc(u.name)} (${esc(u.email||u.phone||u.student_id)})</option>`).join('')}
+          </select>
           <label>Subject / Title</label><input name="title" required placeholder="Announcement title">
           <label>Message</label><textarea name="body" required rows="4" placeholder="Write your message…"></textarea>
           <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" name="send_email" checked style="width:auto"> Also send email via Gmail SMTP (from OWNER · Tasawar Memon)</label>
