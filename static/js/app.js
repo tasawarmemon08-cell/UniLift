@@ -2114,6 +2114,19 @@ function renderSysConsole(){
             <button class="btn lime sm" onclick="sysTab='freepass';renderSysConsole()">Configure Free Pass</button>
           </div>
         </div>
+      </div>
+      <div class="panel" style="margin-top:14px">
+        <div class="row between" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3 style="margin:0 0 4px">Owner Command Controls</h3>
+            <div class="muted" style="font-size:12px">Maintenance Mode: <b>${(sysData.maintenance&&sysData.maintenance.enabled)?'ON':'OFF'}</b> · Audit Events: <b>${s.audit_count||0}</b></div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button class="btn ${(sysData.maintenance&&sysData.maintenance.enabled)?'lime':'soft'} sm" onclick="sysToggleMaintenance(${(sysData.maintenance&&sysData.maintenance.enabled)?0:1})">${(sysData.maintenance&&sysData.maintenance.enabled)?'Disable Maintenance':'Enable Maintenance'}</button>
+            <button class="btn red sm" onclick="sysForceLogoutAll()">Force Logout All Users</button>
+            <button class="btn soft sm" onclick="sysTab='security';renderSysConsole()">View Audit Log</button>
+          </div>
+        </div>
       </div>`;
   }else if(sysTab==='users'){
     const raw=sysData.users||[];
@@ -2135,6 +2148,7 @@ function renderSysConsole(){
           <div>
             <b>#${u.id} · ${esc(u.name)}</b>
             ${u.is_banned?'<span class="tag" style="background:var(--red-soft);color:var(--red)">BANNED</span>':''}
+            ${u.is_verified_driver?'<span class="tag" style="background:rgba(163,230,53,.18);color:var(--lime)">✓ Verified Driver</span>':''}
             ${u.is_guest?'<span class="tag">Free Pass Guest</span>':u.is_quick?'<span class="tag">Community</span>':'<span class="tag accent">Verified Student</span>'}
             <div class="muted" style="font-size:12px;margin-top:4px">${esc(u.student_id)} · ${esc(u.department||'—')}${u.section?' ('+esc(u.section)+')':''} · ${esc(u.phone||'No phone')} · ${esc(u.email)}</div>
             <div class="muted" style="font-size:11px;margin-top:2px">Created: ${esc(u.created_at)} · Rides: ${u.rides_count} · Connections: ${u.connections_count} · Sessions: ${u.sessions_count}</div>
@@ -2143,6 +2157,7 @@ function renderSysConsole(){
           <div class="sys-actions">
             <button class="btn soft sm" onclick="sysOpenEditUser(${u.id})">Edit</button>
             <button class="btn soft sm" onclick="sysToggleBan(${u.id},${u.is_banned?0:1})">${u.is_banned?'Unban':'Ban'}</button>
+            <button class="btn soft sm" onclick="sysToggleVerifyDriver(${u.id},${u.is_verified_driver?0:1})">${u.is_verified_driver?'Unverify Driver':'Verify Driver'}</button>
             <button class="btn soft sm" onclick="sysForceLogout(${u.id})">Force Logout</button>
             <button class="btn lime sm" onclick="sysImpersonate(${u.id})">View as User</button>
             <button class="btn red sm" onclick="sysDeleteUser(${u.id},decodeURIComponent('${encArg(u.name)}'))">Delete</button>
@@ -2288,9 +2303,12 @@ function renderSysConsole(){
       +(notifs.length?notifs.map(n=>`<div class="sys-card"><div class="row between" style="gap:8px"><div><b>#${n.id} · ${esc(n.user_name)}</b> (${esc(n.user_email)})<div class="muted" style="font-size:12px">${esc(n.title)} — ${esc(n.body)} (${esc(n.created_at)})</div></div><button class="btn red sm" onclick="sysDeleteNotif(${n.id})">Delete</button></div></div>`).join(''):'<div class="empty">No notifications.</div>');
   }else if(sysTab==='security'){
     const rates=sysData.rate_limits||[];
-    viewHTML=`<div class="sectionhead"><div><h2>Security, Rate Limits & Backup</h2><div class="sub">Manage rate-limit lockouts, guest cleanup, and export full JSON snapshot</div></div>
-      <div class="row" style="gap:8px"><button class="btn lime sm" onclick="sysDownloadBackup()">Download JSON Backup</button><button class="btn soft sm" onclick="sysCleanupGuests()">Clear All Guests</button><button class="btn red sm" onclick="sysClearRateLimits()">Clear All Rate Limits</button></div></div>
-      <h3 style="margin:8px 0 10px">Rate Limit Entries (${rates.length})</h3>`
+    const logs=sysData.audit_logs||[];
+    viewHTML=`<div class="sectionhead"><div><h2>Security, Audit Log & Backup</h2><div class="sub">Real-time activity log, rate-limit lockouts, guest cleanup, and JSON backup</div></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn lime sm" onclick="sysDownloadBackup()">Download JSON Backup</button><button class="btn soft sm" onclick="sysCleanupGuests()">Clear All Guests</button><button class="btn red sm" onclick="sysClearRateLimits()">Clear All Rate Limits</button></div></div>
+      <h3 style="margin:8px 0 10px">Live Audit Log (${logs.length})</h3>`
+      +(logs.length?logs.map(l=>`<div class="sys-card"><div class="row between" style="gap:8px;flex-wrap:wrap"><div style="font-size:12px"><b>${esc(l.event_type)}</b> · ${esc(l.actor||'system')}<div class="muted" style="font-size:11px;margin-top:2px">${esc(l.detail||'')}</div></div><div class="muted" style="font-size:11px">${esc(l.ip||'')} · ${esc(l.created_at)}</div></div></div>`).join(''):'<div class="empty">No audit events recorded yet.</div>')
+      +`<h3 style="margin:18px 0 10px">Rate Limit Entries (${rates.length})</h3>`
       +(rates.length?rates.map(rl=>`<div class="sys-card"><div class="muted" style="font-size:12px"><b>${esc(rl.bucket)}</b> · attempts: ${rl.attempts} · blocked_until: ${rl.blocked_until} · hash: ${esc(String(rl.subject_hash||'').slice(0,14))}…</div></div>`).join(''):'<div class="empty">No active rate-limit records.</div>');
   }
 
@@ -2522,6 +2540,9 @@ async function sysDeletePartner(pid){if(!confirm(`Delete partner link #${pid}?`)
 async function sysDeletePartnerReq(pqid){if(!confirm(`Delete partner request #${pqid}?`))return;try{await api(`/_sys/partner-requests/${pqid}`,{method:'DELETE'});toast('Deleted.');await loadSysOverview();}catch(e){toast(e.message);}}
 async function sysDeleteNotif(nid){try{await api(`/_sys/notifications/${nid}`,{method:'DELETE'});await loadSysOverview();}catch(e){toast(e.message);}}
 async function sysClearRateLimits(){try{await api('/_sys/rate-limits',{method:'DELETE'});toast('Rate limits cleared.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysToggleMaintenance(enable){try{await api('/_sys/maintenance',{method:'POST',body:JSON.stringify({enabled:!!enable})});toast(enable?'Maintenance mode enabled.':'Maintenance mode disabled.');await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysForceLogoutAll(){if(!confirm('Expire ALL active user sessions immediately?'))return;try{const r=await api('/_sys/sessions/logout-all',{method:'POST'});toast(`Logged out ${r.cleared||0} session(s).`);await loadSysOverview();}catch(e){toast(e.message);}}
+async function sysToggleVerifyDriver(uid,verified){try{await api(`/_sys/users/${uid}/verify-driver`,{method:'POST',body:JSON.stringify({verified:!!verified})});toast(verified?'Driver verified.':'Verification removed.');await loadSysOverview();}catch(e){toast(e.message);}}
 
 // Silent background sync: new requests/rides appear on their own, but the screen is only repainted when the data
 // actually changed, never while you are typing, and your place on the page (tab, search, scroll) is kept.

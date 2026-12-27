@@ -338,6 +338,7 @@ def init():
   CREATE TABLE IF NOT EXISTS password_reset_codes(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),code_hash TEXT NOT NULL,expires_at TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS owner_sessions(token TEXT PRIMARY KEY,created_at TEXT NOT NULL,expires_at TEXT NOT NULL,ip_hash TEXT DEFAULT '');
   CREATE TABLE IF NOT EXISTS site_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,event_type TEXT NOT NULL,actor TEXT DEFAULT '',detail TEXT DEFAULT '',ip TEXT DEFAULT '',created_at TEXT NOT NULL);
   """)
         cols = {r['name'] for r in c.execute('PRAGMA table_info(rides)')}
         if 'route_stops_json' not in cols:
@@ -380,6 +381,8 @@ def init():
             c.execute('ALTER TABLE users ADD COLUMN signup_lat REAL DEFAULT NULL')
         if 'signup_lng' not in ucols:
             c.execute('ALTER TABLE users ADD COLUMN signup_lng REAL DEFAULT NULL')
+        if 'is_verified_driver' not in ucols:
+            c.execute('ALTER TABLE users ADD COLUMN is_verified_driver INTEGER NOT NULL DEFAULT 0')
         qcols = {r['name'] for r in c.execute('PRAGMA table_info(requests)')}
         if 'sender_id' not in qcols:
             c.execute('DROP TABLE IF EXISTS connections')
@@ -1213,6 +1216,27 @@ def guest_leave(token: Optional[str] = Query(default=None), authorization: Optio
 _DUP_ACCOUNT_MSG = 'An account with one or more of these details already exists. Log in or use different details.'
 
 
+def log_audit(c, event_type: str, actor: str = '', detail: str = '', ip: str = ''):
+    c.execute(
+        'INSERT INTO audit_logs(event_type,actor,detail,ip,created_at) VALUES(?,?,?,?,?)',
+        (event_type[:60], actor[:120], detail[:300], ip[:80], stamp()),
+    )
+
+
+def get_maintenance_mode(c):
+    row = c.execute("SELECT value FROM site_settings WHERE key='maintenance_mode'").fetchone()
+    if not row:
+        return {'enabled': False, 'message': 'UniLift is under quick maintenance. Please check back shortly.'}
+    try:
+        data = json.loads(row['value'] or '{}')
+        return {
+            'enabled': bool(data.get('enabled')),
+            'message': str(data.get('message') or 'UniLift is under quick maintenance. Please check back shortly.'),
+        }
+    except Exception:
+        return {'enabled': False, 'message': 'UniLift is under quick maintenance. Please check back shortly.'}
+
+
 def request_location_info(request: Request, lat=None, lng=None):
     from urllib.parse import unquote
     ip = client_ip(request)
@@ -1272,6 +1296,7 @@ def register(x: Register, request: Request, response: Response):
         set_session_cookies(response, tok)
         sync_user_timetable(c, uid, student_tt.get('days', {}))
         notify(c, uid, 'Welcome to UniLift', 'Your Verified Student account has been created.', email=True)
+        log_audit(c, 'user_register', email, f'Verified Student signup · {signup_loc}', signup_ip)
     return {
         'ok': True,
         'user': {
@@ -1315,6 +1340,7 @@ def register_quick(x: QuickRegister, request: Request, response: Response):
         c.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, stamp()))
         set_session_cookies(response, tok)
         notify(c, uid, 'Welcome to UniLift', 'Your Guest account has been created.', email=True)
+        log_audit(c, 'user_register', email, f'Community signup · {signup_loc}', signup_ip)
     return {'ok': True, 'user': {'id': uid, 'name': x.name.strip(), 'student_id': 'GUEST ACCOUNT', 'department': (x.university.strip() or 'General User'), 'is_guest': False, 'is_quick': True, 'phone': x.phone.strip()}}
 
 
@@ -2659,6 +2685,7 @@ def sys_overview(_=Depends(require_owner)):
             'COALESCE(u.permanent_match_opt_in,1) AS permanent_match_opt_in,'
             'COALESCE(u.is_guest,0) AS is_guest,COALESCE(u.is_quick,0) AS is_quick,'
             'COALESCE(u.is_banned,0) AS is_banned,'
+            'COALESCE(u.is_verified_driver,0) AS is_verified_driver,'
             "COALESCE(u.signup_location,'') AS signup_location,"
             "COALESCE(u.signup_ip,'') AS signup_ip,"
             'u.signup_lat,u.signup_lng,'
@@ -2727,6 +2754,9 @@ def sys_overview(_=Depends(require_owner)):
         partner_list = [dict(r) for r in partner_rows]
         notifs_list = [dict(r) for r in notif_rows]
         rates_list = [dict(r) for r in rate_rows]
+        audit_rows = c.execute('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 80').fetchall()
+        audit_list = [dict(r) for r in audit_rows]
+        maintenance = get_maintenance_mode(c)
 
     stats = {
         'total_users': len([u for u in users_list if not u['is_guest']]),
@@ -2747,11 +2777,14 @@ def sys_overview(_=Depends(require_owner)):
         'rate_limit_entries': len(rates_list),
         'smtp_configured': is_configured(),
         'timetables_loaded': len(student_timetables()),
+        'audit_count': len(audit_list),
     }
     return {
         'stats': stats,
         'banner': banner,
         'free_pass': free_pass,
+        'maintenance': maintenance,
+        'audit_logs': audit_list,
         'users': users_list,
         'rides': rides_list,
         'requests': reqs_list,
@@ -2762,6 +2795,43 @@ def sys_overview(_=Depends(require_owner)):
         'notifications': notifs_list,
         'rate_limits': rates_list,
     }
+
+
+@app.post('/api/_sys/maintenance', include_in_schema=False)
+async def sys_set_maintenance(request: Request, _=Depends(require_owner)):
+    body = await request.json()
+    enabled = bool(body.get('enabled'))
+    message = str(body.get('message') or 'UniLift is under quick maintenance. Please check back shortly.').strip()[:240]
+    with db() as c:
+        c.execute(
+            "INSERT INTO site_settings(key,value,updated_at) VALUES('maintenance_mode',?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            (json.dumps({'enabled': enabled, 'message': message}), stamp()),
+        )
+        log_audit(c, 'maintenance_toggle', 'OWNER', f'Maintenance mode {"ENABLED" if enabled else "DISABLED"}', client_ip(request))
+    return {'ok': True, 'enabled': enabled, 'message': message}
+
+
+@app.post('/api/_sys/sessions/logout-all', include_in_schema=False)
+def sys_logout_all_sessions(request: Request, _=Depends(require_owner)):
+    with db() as c:
+        count = c.execute('SELECT COUNT(*) AS n FROM sessions').fetchone()['n']
+        c.execute('DELETE FROM sessions')
+        log_audit(c, 'force_logout_all', 'OWNER', f'Expired {count} active user session(s)', client_ip(request))
+    return {'ok': True, 'cleared': int(count)}
+
+
+@app.post('/api/_sys/users/{uid}/verify-driver', include_in_schema=False)
+async def sys_verify_driver(uid: int, request: Request, _=Depends(require_owner)):
+    body = await request.json()
+    verified = 1 if body.get('verified') else 0
+    with db() as c:
+        u = c.execute('SELECT name FROM users WHERE id=?', (uid,)).fetchone()
+        if not u:
+            raise HTTPException(404, 'User not found.')
+        c.execute('UPDATE users SET is_verified_driver=? WHERE id=?', (verified, uid))
+        log_audit(c, 'badge_toggle', 'OWNER', f'{"Verified" if verified else "Unverified"} driver badge for #{uid} {u["name"]}', client_ip(request))
+    return {'ok': True, 'is_verified_driver': bool(verified)}
 
 
 @app.post('/api/_sys/banner', include_in_schema=False)
