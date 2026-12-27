@@ -147,29 +147,49 @@ def html_page(subject, body, details, phone, actions=(), owner_sender=False):
             '</div>'
         )
     owner_block = ''
+    header_badge = ''
+    body_html = f'<p style="margin:0;line-height:1.7;color:#435047">{escape(str(body)).replace(chr(10), "<br>")}</p>'
+    footer_note = (
+        "You're receiving this email because email notifications are enabled on your UniLift account.<br>"
+        "This is an automatic message — please do not reply directly."
+    )
     if owner_sender:
+        header_badge = (
+            '<span style="float:right;font-size:10px;font-weight:800;letter-spacing:1.3px;'
+            'text-transform:uppercase;background:#132a1e;color:#a8ed63;border:1px solid #2b543a;'
+            'padding:5px 10px;border-radius:999px;margin-top:2px">OWNER MESSAGE</span>'
+        )
         owner_block = (
-            '<div style="margin:0 0 16px;padding:10px 14px;background:#f3faed;'
-            'border:1px solid #e1efd6;border-left:4px solid #a8ed63;border-radius:8px;display:inline-block">'
-            '<div style="font-size:10px;font-weight:800;letter-spacing:1.4px;text-transform:uppercase;color:#63805e;line-height:1.2">OWNER</div>'
-            '<div style="font-size:15px;font-weight:800;color:#17231c;margin-top:2px">Tasawar Memon</div>'
+            '<div style="margin:0 0 18px;padding:12px 16px;background:#f3faed;'
+            'border:1px solid #dcecd0;border-left:4px solid #a8ed63;border-radius:10px">'
+            '<div style="font-size:10px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase;color:#4d7a47;line-height:1.2">OWNER</div>'
+            '<div style="font-size:18px;font-weight:800;color:#0f1d14;margin-top:3px;letter-spacing:-.2px">Tasawar Memon</div>'
             '</div>'
+        )
+        body_html = (
+            '<div style="margin:6px 0 4px;padding:16px 18px;background:#f9fbf8;'
+            'border:1px solid #e6ece4;border-radius:10px;line-height:1.75;color:#27352b;font-size:15px">'
+            f'{escape(str(body)).replace(chr(10), "<br>")}'
+            '</div>'
+        )
+        footer_note = (
+            'Official message from <strong>Tasawar Memon</strong> (Owner, UniLift).<br>'
+            'Sent via UniLift Owner Portal.'
         )
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
 <body style="margin:0;padding:28px 12px;background:#eef2ef;font-family:Arial,Helvetica,sans-serif;color:#17231c">
 <div style="max-width:580px;margin:0 auto;background:#fff;border:1px solid #e3e9e3;border-radius:14px;overflow:hidden">
-  <div style="background:#07110d;padding:22px 28px;color:#a8ed63;font-size:23px;font-weight:800;letter-spacing:.3px">UniLift</div>
+  <div style="background:#07110d;padding:22px 28px;color:#a8ed63;font-size:23px;font-weight:800;letter-spacing:.3px">UniLift{header_badge}</div>
   <div style="padding:28px">
-    <div style="font-size:11px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#63805e;margin-bottom:9px">Notification</div>
+    <div style="font-size:11px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#63805e;margin-bottom:9px">{'Owner Announcement' if owner_sender else 'Notification'}</div>
     {owner_block}
     <h2 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#17231c">{escape(str(subject))}</h2>
-    <p style="margin:0;line-height:1.7;color:#435047">{escape(str(body)).replace(chr(10), '<br>')}</p>
+    {body_html}
     {box}{call}{action_html}
   </div>
   <div style="background:#f7f9f6;border-top:1px solid #edf0ec;padding:17px 28px;color:#738078;font-size:12px;line-height:1.6">
-    You're receiving this email because email notifications are enabled on your UniLift account.<br>
-    This is an automatic message — please do not reply directly.
+    {footer_note}
   </div>
 </div></body></html>'''
 
