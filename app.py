@@ -152,21 +152,36 @@ app.mount('/static', StaticFiles(directory=os.path.join(BASE, 'static')), name='
 @app.middleware('http')
 async def security_middleware(request: Request, call_next):
     has_cookie_auth = bool(request.cookies.get(SESSION_COOKIE) or request.cookies.get(OWNER_COOKIE))
+    csrf_exempt_paths = {
+        '/api/session/exchange',
+        '/api/free-pass/enter',
+        '/api/login',
+        '/api/register',
+        '/api/register/guest',
+        '/api/register/quick',
+        '/api/password/forgot',
+        '/api/password/reset',
+        '/api/_sys/unlock',
+    }
     if (
         request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}
         and has_cookie_auth
         and not request.headers.get('authorization', '').startswith('Bearer ')
         and not request.url.path.startswith('/email/request/')
-        and request.url.path not in {'/api/session/exchange', '/api/free-pass/enter'}
+        and request.url.path not in csrf_exempt_paths
     ):
         cookie_token = request.cookies.get(CSRF_COOKIE, '')
         header_token = request.headers.get('x-csrf-token', '')
         request_origin = request.headers.get('origin')
+        same_origin = bool(
+            request_origin
+            and request_origin.rstrip('/') == f"{request.url.scheme}://{request.headers.get('host', '')}".rstrip('/')
+        )
         if (
             not cookie_token
             or not header_token
             or not secrets.compare_digest(cookie_token, header_token)
-            or request_origin and request_origin not in ALLOWED_ORIGINS
+            or (request_origin and request_origin not in ALLOWED_ORIGINS and not same_origin)
         ):
             return JSONResponse({'detail': 'CSRF validation failed.'}, status_code=403)
 
